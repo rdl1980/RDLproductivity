@@ -42,7 +42,7 @@ import {
 } from "@/server/queries/content";
 
 /**
- * MCP tools of the content calendars (Robotti e Robotte, and Rosario Di
+ * MCP tools of the content calendars (Robotti e Robotte, Ufficio Relazioni and Rosario Di
  * Leva's writer profile on Instagram). Names and fields are the
  * Italian ones of the spec (docs/specifiche-calendario-contenuti.md); they map
  * onto the app's actions, so every write is logged with "claude" as author.
@@ -71,8 +71,9 @@ const progetto = z
   .enum(CONTENT_PROJECTS)
   .default("robotti")
   .describe(
-    "Calendario: robotti (Robotti e Robotte, TikTok/YouTube/Instagram, 13:00 e 19:00) o " +
-      "scrittore (profilo Instagram da scrittore di Rosario Di Leva, 18:00)",
+    "Calendario: robotti (Robotti e Robotte, TikTok/YouTube/Instagram, 13:00 e 19:00), " +
+      "scrittore (profilo Instagram da scrittore di Rosario Di Leva, 18:00) o " +
+      "ufficio (Ufficio Relazioni, TikTok/Instagram Reel/YouTube Short, 18:00)",
   );
 
 // --- Input (Italian) → actions ----------------------------------------------------------
@@ -410,10 +411,11 @@ export function registerContentTools(define: Define) {
         "Creates the piece with this code, or updates it (idempotent, partial: fields not " +
         "passed stay as they are). Creating needs titolo, rubrica, data_uscita and fascia; the " +
         "rubric decides the calendar (see rubriche_elenco) and the fascia must be one of that " +
-        "calendar (robotti 13:00/19:00, scrittore 18:00). Robotti default layers follow the " +
+        "calendar (robotti 13:00/19:00, scrittore 18:00, ufficio 18:00). Robotti default layers follow the " +
         "rubric and slot (19:00 TikTok+YouTube Short+Instagram Reel, 13:00 TikTok+YouTube " +
         "Short, compilation YouTube long video, carosello Instagram carousel); scrittore pieces " +
-        "get one Instagram layer whose tipo follows the rubric. `layers` updates or activates " +
+        "get one Instagram layer whose tipo follows the rubric; ufficio pieces get TikTok, " +
+        "Instagram Reel and YouTube Short. `layers` updates or activates " +
         "single platforms. Fields may also be nested in `campi`. Returns the saved piece.",
       inputSchema: z
         .object({

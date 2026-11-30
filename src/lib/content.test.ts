@@ -13,6 +13,7 @@ import {
   isoWeekday,
   mondayOf,
   nextCode,
+  OFFICE_DEFAULT_PLAN,
   plannedSlots,
   publishTexts,
   textOn,
@@ -270,5 +271,31 @@ describe("writer project", () => {
     expect(new Set(week.map((s) => s.rubric)).size).toBe(7);
     expect(week.every((s) => PROJECTS.scrittore.slots.includes(s.slot))).toBe(true);
     expect(codePrefix("la-parola-della-settimana")).toBe("parola");
+  });
+});
+
+describe("office project", () => {
+  it("gives every piece TikTok, an Instagram Reel and a YouTube Short", () => {
+    expect(defaultLayers("band", "18:00", "ufficio")).toEqual([
+      { platform: "tiktok", details: {} },
+      { platform: "instagram", details: { kind: "Reel" } },
+      { platform: "youtube", details: { kind: "Short", notForKids: true } },
+    ]);
+    expect(PROJECTS.ufficio.slots).toEqual(["18:00"]);
+    expect(PROJECTS.ufficio.cycles).toBe(false);
+  });
+
+  it("plans a rubric a weekday at 18:00 from 11 January 2027", () => {
+    expect(plannedSlots(OFFICE_DEFAULT_PLAN, "2027-01-04", "2027-01-10")).toEqual([]);
+    const week = plannedSlots(OFFICE_DEFAULT_PLAN, "2027-01-11", "2027-01-17");
+    expect(week.map((s) => [s.date, s.slot, s.rubric])).toEqual([
+      ["2027-01-11", "18:00", "riav"],
+      ["2027-01-12", "18:00", "frase"],
+      ["2027-01-13", "18:00", "band"],
+      ["2027-01-14", "18:00", "chat"],
+      ["2027-01-15", "18:00", "caffe"],
+    ]);
+    expect(codePrefix("caffe")).toBe("caffe");
+    expect(nextCode(codePrefix("riav"), ["riav001", "riav002"])).toBe("riav003");
   });
 });

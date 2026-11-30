@@ -3,8 +3,8 @@ import { z } from "zod";
 import { addDays, daysBetween } from "./kdp-sales";
 
 /**
- * Editorial calendars (Robotti e Robotte, and Rosario Di Leva's writer
- * profile): pieces (schede) on a date and slot, one layer per platform. Pure
+ * Editorial calendars (Robotti e Robotte, Rosario Di Leva's writer profile
+ * and Ufficio Relazioni): pieces (schede) on a date and slot, one layer per platform. Pure
  * logic shared by the app, the actions and the MCP tools. Days are
  * "YYYY-MM-DD" strings; weeks run Monday to Sunday.
  */
@@ -32,7 +32,7 @@ export const SLOT_LABELS: Record<Slot, string> = {
 // --- Projects ------------------------------------------------------------------------
 
 /** Each project is a calendar of its own: rubrics, plan, pieces, page. */
-export const CONTENT_PROJECTS = ["robotti", "scrittore"] as const;
+export const CONTENT_PROJECTS = ["robotti", "scrittore", "ufficio"] as const;
 export type ContentProject = (typeof CONTENT_PROJECTS)[number];
 
 export type ContentProjectConfig = {
@@ -65,6 +65,16 @@ export const PROJECTS: Record<ContentProject, ContentProjectConfig> = {
     description:
       "Calendario Instagram del profilo da scrittore: un contenuto al giorno, una rubrica per giorno. Claude crea e aggiorna le schede via MCP.",
     platforms: ["instagram"],
+    slots: ["18:00"],
+    cycles: false,
+  },
+  ufficio: {
+    value: "ufficio",
+    label: "Ufficio Relazioni",
+    path: "/ufficio",
+    description:
+      "Calendario del canale di psicologia pop delle relazioni: un video al giorno alle 18:00 su TikTok, Instagram e YouTube. Claude crea e aggiorna le schede via MCP.",
+    platforms: ["tiktok", "instagram", "youtube"],
     slots: ["18:00"],
     cycles: false,
   },
@@ -261,6 +271,14 @@ export function defaultLayers(
   if (project === "scrittore") {
     return [{ platform: "instagram", details: { kind: WRITER_KINDS[rubric] ?? "Post" } }];
   }
+  if (project === "ufficio") {
+    // Every video goes out on all three platforms: TikTok, Instagram Reel, YouTube Short.
+    return [
+      { platform: "tiktok", details: {} },
+      { platform: "instagram", details: { kind: "Reel" } },
+      { platform: "youtube", details: { kind: "Short", notForKids: true } },
+    ];
+  }
   if (rubric === "compilation") return [{ platform: "youtube", details: { kind: "Video lungo" } }];
   if (rubric === "carosello") return [{ platform: "instagram", details: { kind: "Carosello" } }];
   const layers: { platform: Platform; details: LayerDetails }[] = [
@@ -376,9 +394,19 @@ export const WRITER_DEFAULT_PLAN: PlanRow[] = [
   { weekday: 7, slot: "18:00", rubric: "dietro-le-quinte" },
 ];
 
+/** Ufficio Relazioni: one video a weekday at 18:00 from 11 January 2027 ("posta" goes out when there is mail). */
+export const OFFICE_DEFAULT_PLAN: PlanRow[] = [
+  { weekday: 1, slot: "18:00", rubric: "riav", activeFrom: "2027-01-11" },
+  { weekday: 2, slot: "18:00", rubric: "frase", activeFrom: "2027-01-11" },
+  { weekday: 3, slot: "18:00", rubric: "band", activeFrom: "2027-01-11" },
+  { weekday: 4, slot: "18:00", rubric: "chat", activeFrom: "2027-01-11" },
+  { weekday: 5, slot: "18:00", rubric: "caffe", activeFrom: "2027-01-11" },
+];
+
 export const DEFAULT_PLANS: Record<ContentProject, PlanRow[]> = {
   robotti: DEFAULT_PLAN,
   scrittore: WRITER_DEFAULT_PLAN,
+  ufficio: OFFICE_DEFAULT_PLAN,
 };
 
 export type PlannedSlot = { date: string; slot: Slot; rubric: string };
@@ -589,6 +617,12 @@ const CODE_PREFIXES: Record<string, string> = {
   "il-libro-dal-passato": "libro",
   "l-immagine-della-settimana": "img",
   "dietro-le-quinte": "dlq",
+  riav: "riav",
+  frase: "frase",
+  band: "band",
+  chat: "chat",
+  caffe: "caffe",
+  posta: "posta",
 };
 
 /** Prefix of the generated codes of a rubric; unknown rubrics use their value without dashes. */

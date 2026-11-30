@@ -394,7 +394,7 @@ model KdpRank {
 model ContentRubric {
   /// Stable key, e.g. "il-trono".
   value    String         @id
-  /// "robotti" | "scrittore": the calendar the rubric (and its pieces) belong to. Checked in the database.
+  /// "robotti" | "scrittore" | "ufficio": the calendar the rubric (and its pieces) belong to. Checked in the database.
   project  String         @default("robotti")
   name     String
   /// "#RRGGBB"

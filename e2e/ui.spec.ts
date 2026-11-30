@@ -59,6 +59,8 @@ test("accessibility: no serious axe violations on the main pages", async ({ page
     "/robotti/da-fare",
     "/scrittore",
     "/scrittore/da-fare",
+    "/ufficio",
+    "/ufficio/da-fare",
     "/riepilogo",
   ]) {
     await page.goto(path);

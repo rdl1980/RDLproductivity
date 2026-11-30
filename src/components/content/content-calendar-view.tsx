@@ -12,15 +12,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import {
-  BotIcon,
-  ChevronLeftIcon,
-  FeatherIcon,
-  ChevronRightIcon,
-  PaletteIcon,
-  PlusIcon,
-  RepeatIcon,
-} from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, PaletteIcon, PlusIcon, RepeatIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -56,6 +48,7 @@ import { ContentTabs } from "./content-tabs";
 import { dayLabel, LayerBadge, pieceVisible, StatusText, visibleLayers } from "./content-ui";
 import { type PieceDraft, PieceDialog } from "./piece-dialog";
 import { ContentProjectProvider, useContentProject } from "./project-context";
+import { PROJECT_ICONS } from "./project-icon";
 import { PlanDialog, RubricsDialog } from "./settings-dialogs";
 
 export type ContentView = "settimana" | "mese" | "elenco";
@@ -201,7 +194,7 @@ function CalendarView(props: Props) {
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
       <PageHeader
-        icon={project.value === "scrittore" ? FeatherIcon : BotIcon}
+        icon={PROJECT_ICONS[project.value]}
         title={project.label}
         description={project.description}
         actions={
