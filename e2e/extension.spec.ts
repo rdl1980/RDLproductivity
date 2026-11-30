@@ -1,0 +1,117 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { expect } from "@playwright/test";
+
+import { addDays } from "../src/lib/kdp-sales";
+import { setStepUrls, test } from "./extension-fixture";
+
+/**
+ * The browser extension, loaded in a persistent Chromium context, with the
+ * KDP pages faked by a local server (the extension's `stepUrls` override):
+ * the Bookshelf as HTML, the Reports endpoints as JSON. The app is the real
+ * one.
+ */
+
+// Two KDP steps on a busy CI runner: room for both, and for the diagnostics when one hangs.
+test.setTimeout(300_000);
+
+test("the extension reads the KDP pages in hidden tabs and the app imports both", async ({
+  context,
+  baseURL,
+}) => {
+  const stamp = Date.now();
+  const asin = `B0${String(stamp).slice(-8)}`;
+  const title = `Ext Book ${stamp}`;
+  const yesterday = addDays(new Date().toISOString().slice(0, 10), -1);
+  const month = yesterday.slice(0, 7);
+  const key = `DIGITAL=${asin}:::`;
+
+  // Fake KDP: one book on the Bookshelf, one month of sales on Amazon.it.
+  const histogram = { title: month, data: [{ bin: "Amazon.it" }] };
+  const json = (res: http.ServerResponse, data: unknown) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(data));
+  };
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (url.startsWith("/bookshelf")) {
+      res.setHeader("content-type", "text/html");
+      return res.end(`<!doctype html><html><body><table class="refreshedbookshelftable"><tbody>
+        <tr id="K${stamp}"><td><div>${title}</div><div>by E2E</div>
+        <div>Kindle eBook</div><div>Live</div><div>ASIN: ${asin}</div><div>€4,99 EUR</div></td></tr>
+      </tbody></table></body></html>`);
+    }
+    if (req.method !== "POST") {
+      res.setHeader("content-type", "text/html");
+      return res.end("<!doctype html><title>Reports</title>");
+    }
+    if (url.endsWith("marketplaceHistogramV2")) {
+      return json(res, { nestedHistogram: { histogramList: [histogram] } });
+    }
+    if (url.endsWith("orders/view/compare")) {
+      return json(res, {
+        x: {
+          histogramList: [{ title: yesterday, data: [{ bin: key, values: { DigitalOrders: 2 } }] }],
+        },
+      });
+    }
+    if (url.endsWith("royalties/chart/tooltip/titles")) {
+      return json(res, {
+        x: {
+          histogramList: [
+            {
+              title: yesterday,
+              data: [{ bin: key, values: { TotalRoyalties: 4.5, DigitalRoyalties: 4.5 } }],
+            },
+          ],
+        },
+      });
+    }
+    return json(res, { x: { histogramList: [] } });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const fake = `http://localhost:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // Point the extension at the fake pages (a developer override in its storage).
+    await setStepUrls(context, { books: `${fake}/bookshelf`, sales: `${fake}/dashboard` });
+
+    const page = await context.newPage();
+    await page.goto(`${baseURL}/kdp`);
+    await expect(page.locator("html")).toHaveAttribute("data-rdl-kdp-extension", /\d/);
+    // In-app navigation: the dialog button needs the page hydrated.
+    await page.getByRole("link", { name: "Vendite" }).click();
+    await page.getByRole("button", { name: "Aggiorna dati" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Estensione «RDL KDP Sync» attiva");
+    // The loaded extension is the published one: no update notice, a link to the page.
+    await expect(dialog.getByTestId("extension-outdated")).toHaveCount(0);
+    await expect(dialog.getByRole("link", { name: "Scarica o aggiorna" })).toHaveAttribute(
+      "href",
+      "/kdp/estensione",
+    );
+    await dialog.getByRole("radio", { name: "Ilaria" }).check();
+    await dialog.getByTestId("extension-sync").click();
+
+    // A clean run closes the dialog, often before a step row can be read: wait for
+    // that, and when it stays open (a step in error) report what the steps say.
+    await expect(dialog)
+      .toBeHidden({ timeout: 180_000 })
+      .catch(async (error: Error) => {
+        const steps = await dialog
+          .getByTestId("extension-steps")
+          .innerText({ timeout: 1_000 })
+          .catch(() => "");
+        throw new Error(`sync did not end cleanly: ${steps}\n${error.message}`);
+      });
+    // The page shows the imported book with its sales.
+    await page.getByRole("combobox", { name: "Account" }).click();
+    await page.getByRole("option", { name: "Ilaria", exact: true }).click();
+    const book = page.getByTestId("sales-books").getByRole("row").filter({ hasText: title });
+    // Bookshelf import (title and pen name), sales import (royalty of yesterday).
+    await expect(book).toContainText("4,50 €");
+  } finally {
+    server.close();
+  }
+});

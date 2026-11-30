@@ -4,12 +4,18 @@ import {
   autoGranularity,
   bucketStart,
   change,
+  coveredDays,
   decodeSalesHash,
   encodeSalesHash,
   filterRecords,
   launchCurve,
+  NO_PEN_NAME,
+  OTHER_PEN_NAMES,
   parseTitleKey,
+  penNameSeries,
+  previousMonthToDate,
   previousPeriod,
+  salesSyncFrom,
   SALE_SOURCES,
   type SaleRecord,
   salesPayloadSchema,
@@ -99,6 +105,19 @@ describe("periods and buckets", () => {
     });
   });
 
+  it("reads the last three months incrementally, or everything the first time", () => {
+    expect(salesSyncFrom(null, "2026-10-27")).toBeNull();
+    expect(salesSyncFrom("2026-10-26", "2026-10-27")).toBe("2026-08-01");
+    expect(salesSyncFrom("2026-01-15", "2026-10-27")).toBe("2026-01-01");
+    expect(salesSyncFrom("2026-01-15", "2026-02-03")).toBe("2025-12-01");
+  });
+
+  it("compares month to date with the same days of the previous month", () => {
+    expect(previousMonthToDate("2026-10-27")).toEqual({ from: "2026-09-01", to: "2026-09-27" });
+    expect(previousMonthToDate("2026-03-31")).toEqual({ from: "2026-02-01", to: "2026-02-28" });
+    expect(previousMonthToDate("2026-01-05")).toEqual({ from: "2025-12-01", to: "2025-12-05" });
+  });
+
   it("chooses the granularity from the length", () => {
     expect(autoGranularity("2026-10-01", "2026-10-31")).toBe("day");
     expect(autoGranularity("2026-01-01", "2026-10-31")).toBe("week");
@@ -171,6 +190,33 @@ describe("change", () => {
   });
 });
 
+describe("coveredDays", () => {
+  const recs = [
+    rec("2026-10-05", { a: "main" }),
+    rec("2026-10-20", { a: "main", book: "b2" }),
+    rec("2026-10-25", { a: "secondary" }),
+  ];
+
+  it("ends on the last reported day, not on today", () => {
+    expect(coveredDays(recs, "main", "2026-10-01", "2026-10-31")).toBe(16);
+  });
+
+  it("starts on the first report when the period begins earlier", () => {
+    expect(coveredDays(recs, "main", "2026-01-01", "2026-10-31")).toBe(16);
+    expect(coveredDays(recs, "main", "2026-10-10", "2026-10-31")).toBe(11);
+  });
+
+  it("reads the account scope and ignores days after the period", () => {
+    expect(coveredDays(recs, "all", "2026-10-01", "2026-10-31")).toBe(21);
+    expect(coveredDays(recs, "all", "2026-10-01", "2026-10-20")).toBe(16);
+  });
+
+  it("is zero without reports in the period", () => {
+    expect(coveredDays(recs, "main", "2026-09-01", "2026-09-30")).toBe(0);
+    expect(coveredDays([], "all", "2026-10-01", "2026-10-31")).toBe(0);
+  });
+});
+
 describe("payload", () => {
   it("round-trips through the gzip fragment", async () => {
     const payload = {
@@ -202,6 +248,18 @@ describe("payload", () => {
     expect(decoded.rows[0][6]).toBe(426);
   });
 
+  it("accepts the negative units of a return", () => {
+    const result = salesPayloadSchema.safeParse({
+      v: 1,
+      kind: "sales",
+      currency: "EUR",
+      from: "2026-11-01",
+      to: "2026-11-09",
+      rows: [["2026-11-08", "Amazon.com", "PRINT=B0ABCDEFGH::", 0, -1, 0, 0, -3.1, 0, -3.1, 0, 0]],
+    });
+    expect(result.success).toBe(true);
+  });
+
   it("rejects an inverted range", () => {
     const result = salesPayloadSchema.safeParse({
       v: 1,
@@ -212,5 +270,60 @@ describe("payload", () => {
       rows: [],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("penNameSeries", () => {
+  const authors: Record<string, string | null> = {
+    a: "Rossella De Falco",
+    b: "Dario Olivares",
+    c: "Ilaria De Falco",
+    d: null,
+  };
+  const records = [
+    rec("2026-10-01", { book: "a", re: 10 }),
+    rec("2026-10-02", { book: "b", re: 4 }),
+    rec("2026-10-09", { book: "a", rp: 2 }),
+    rec("2026-10-09", { book: "c", re: 1 }),
+    rec("2026-10-10", { book: "d", re: 3 }),
+  ];
+
+  it("splits by pen name, largest first, unknown last", () => {
+    const { groups, buckets } = penNameSeries(
+      records,
+      (b) => authors[b],
+      "2026-10-01",
+      "2026-10-11",
+      "week",
+      ALL,
+    );
+    expect(groups.map((g) => [g.name, g.sums.royalty])).toEqual([
+      ["Rossella De Falco", 12],
+      ["Dario Olivares", 4],
+      ["Ilaria De Falco", 1],
+      [NO_PEN_NAME, 3],
+    ]);
+    // Weeks of 28/9 and 5/10.
+    expect(buckets.map((b) => b.sums.map((s) => s.royalty))).toEqual([
+      [10, 4, 0, 0],
+      [2, 0, 1, 3],
+    ]);
+  });
+
+  it("sums the smaller pen names beyond the limit", () => {
+    const { groups } = penNameSeries(
+      records,
+      (b) => authors[b],
+      "2026-10-01",
+      "2026-10-11",
+      "month",
+      ALL,
+      2,
+    );
+    expect(groups.map((g) => [g.name, g.sums.royalty])).toEqual([
+      ["Rossella De Falco", 12],
+      [OTHER_PEN_NAMES, 5],
+      [NO_PEN_NAME, 3],
+    ]);
   });
 });

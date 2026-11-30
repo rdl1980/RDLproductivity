@@ -1,18 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
-import type { Page } from "@playwright/test";
-
+import { expectNoSeriousA11yIssues } from "./a11y";
 import { expect, test } from "./fixtures";
 import { addCards, addLists, cardIn, createBoard, list } from "./helpers";
-
-async function expectNoSeriousA11yIssues(page: Page) {
-  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
-  const serious = results.violations.filter(
-    (v) => v.impact === "serious" || v.impact === "critical",
-  );
-  expect(
-    serious.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`),
-  ).toEqual([]);
-}
 
 test("theme can be switched to dark and back, and persists across reloads", async ({ page }) => {
   await createBoard(page, `Tema ${Date.now()}`);
@@ -37,7 +25,7 @@ test("theme can be switched to dark and back, and persists across reloads", asyn
 });
 
 test("accessibility: no serious axe violations on the main pages", async ({ page }) => {
-  // Fourteen pages, each with a full axe run.
+  // Every main page, each with a full axe run.
   test.slow();
   await createBoard(page, `A11y ${Date.now()}`);
   await addLists(page, ["Uno"]);
@@ -61,6 +49,17 @@ test("accessibility: no serious axe violations on the main pages", async ({ page
     "/templates",
     "/stats",
     "/kdp",
+    "/kdp/incassi",
+    "/kdp/pen-name",
+    "/kdp/estensione",
+    "/collane",
+    "/robotti",
+    "/robotti?view=mese",
+    "/robotti?view=elenco",
+    "/robotti/da-fare",
+    "/scrittore",
+    "/scrittore/da-fare",
+    "/riepilogo",
   ]) {
     await page.goto(path);
     await page.waitForLoadState("networkidle");
@@ -97,6 +96,43 @@ test("the board fits the window: lists scroll inside, the horizontal scrollbar s
   // The long list scrolls its own cards.
   const cards = list(page, "Lunga").locator("ol");
   expect(await cards.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+});
+
+test("main navigation: «Altro» groups the agenda views and works from the keyboard", async ({
+  page,
+}) => {
+  await page.goto("/boards");
+  // Keys pressed before hydration reach a plain button, not the menu.
+  await page.waitForLoadState("networkidle");
+  const nav = page.getByRole("navigation", { name: "Principale" });
+  for (const name of ["Board", "KDP", "Robotti&Robotte", "Rosario Di Leva"]) {
+    await expect(nav.getByRole("link", { name })).toBeVisible();
+  }
+  const more = nav.getByRole("button", { name: "Altro" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveText(["Oggi", "Priorità", "Calendario"]);
+  await expect(menu.getByRole("menuitem", { name: "Oggi" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "Priorità" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/priority$/);
+
+  // The trigger names the current agenda view; the menu marks it as the current page.
+  const current = nav.getByRole("button", { name: "Altro: Priorità" });
+  await expect(current).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
+  await current.click();
+  await expect(page.getByRole("menuitem", { name: "Priorità" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });
 
 test.describe("mobile", () => {
@@ -136,10 +172,27 @@ test.describe("mobile", () => {
       "/activity",
       "/templates",
       "/stats",
+      "/collane",
     ]) {
       await page.goto(path);
       await page.waitForLoadState("networkidle");
       expect(await pageOverflow(), path).toBeLessThanOrEqual(0);
     }
+    // Every main menu entry fits beside the search and the user menu.
+    const userMenu = (await page.getByRole("button", { name: "Menu utente" }).boundingBox())!;
+    expect(userMenu.x + userMenu.width).toBeLessThanOrEqual(390);
+
+    // The «Altro» menu opens inside the screen.
+    await page
+      .getByRole("navigation", { name: "Principale" })
+      .getByRole("button", { name: /^Altro/ })
+      .tap();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    const menuBox = (await menu.boundingBox())!;
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
+    expect(await pageOverflow()).toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
   });
 });

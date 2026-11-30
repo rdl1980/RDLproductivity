@@ -11,7 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import { LocalDateTime } from "@/components/local-date-time";
@@ -35,22 +35,26 @@ import {
 } from "@/components/ui/select";
 import { accountLabel, KDP_ACCOUNTS, type KdpAccount } from "@/lib/kdp";
 import { bookmarkletHref, scraperSource } from "@/lib/kdp-bookmarklet";
+import { BookmarkletStep } from "@/components/kdp/bookmarklet-step";
+import { ExtensionSync } from "@/components/kdp/extension-sync";
 import { type KdpBookItem, type KdpBookLinkItem, mainTitle, normalize } from "@/lib/kdp-books";
+import { volumeNumber } from "@/lib/kdp-series";
 import { cn } from "@/lib/utils";
 import {
   findLinkableCards,
   type LinkableCard,
   refreshKdpSuggestions,
   setKdpBookLink,
+  setKdpBookVolume,
 } from "@/server/actions/kdp-books";
 import type { ActionResult } from "@/server/actions/result";
 
-import { BookFormats } from "./book-formats";
+import { BookFormats, BookRanks } from "./book-formats";
 import { KdpTabs } from "./kdp-tabs";
 
 const NETWORK_ERROR = "Errore di rete, modifica annullata.";
 
-type Props = { books: KdpBookItem[]; origin: string };
+type Props = { books: KdpBookItem[]; origin: string; initialQuery?: string };
 type LinkCard = KdpBookLinkItem["card"];
 
 const cardHref = (card: { id: string; boardId: string }) =>
@@ -70,7 +74,7 @@ function withLink(
   });
 }
 
-export function KdpBooksView({ books: initialBooks, origin }: Props) {
+export function KdpBooksView({ books: initialBooks, origin, initialQuery = "" }: Props) {
   // Local copy for optimistic changes; reset when the server sends new data.
   const [source, setSource] = useState(initialBooks);
   const [books, setBooks] = useState(initialBooks);
@@ -78,7 +82,7 @@ export function KdpBooksView({ books: initialBooks, origin }: Props) {
     setSource(initialBooks);
     setBooks(initialBooks);
   }
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [account, setAccount] = useState<KdpAccount | "all">("all");
   const [unlinkedOnly, setUnlinkedOnly] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -340,7 +344,12 @@ function BookRow({
           {subtitle && <p className="text-sm text-muted-foreground">{subtitle}</p>}
           <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
             <span>{accountLabel(book.account)}</span>
-            {book.series && <span>Collana: {book.series}</span>}
+            {book.series && (
+              <span className="flex items-center gap-1">
+                Collana: {book.series} ·
+                <VolumeField book={book} />
+              </span>
+            )}
             {book.missingSince && (
               <span className="font-medium text-amber-700 dark:text-amber-300">
                 Non più presente nel Bookshelf
@@ -350,6 +359,7 @@ function BookRow({
         </div>
       </div>
       <BookFormats formats={book.formats} />
+      <BookRanks ranks={book.ranks} />
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
           Card
@@ -391,6 +401,45 @@ function BookRow({
   );
 }
 
+/** Volume in the series: the number read from the title, or one typed by hand. */
+function VolumeField({ book }: { book: KdpBookItem }) {
+  const inferred = volumeNumber(book.title);
+  const [value, setValue] = useState(book.volume === null ? "" : String(book.volume));
+  async function save() {
+    const volume = value.trim() ? Number(value) : null;
+    if (volume !== null && (!Number.isInteger(volume) || volume < 1)) {
+      return void toast.error("Il volume è un numero intero da 1 in su.");
+    }
+    if (volume === book.volume) return;
+    const result = await setKdpBookVolume({ bookId: book.id, volume }).catch((): ActionResult => ({
+      ok: false,
+      error: NETWORK_ERROR,
+    }));
+    if (!result.ok) {
+      setValue(book.volume === null ? "" : String(book.volume));
+      toast.error(result.error);
+    }
+  }
+  return (
+    <label className="flex items-center gap-1">
+      vol.
+      <input
+        type="text"
+        inputMode="numeric"
+        aria-label={`Volume di ${mainTitle(book.title)}`}
+        value={value}
+        placeholder={inferred === null ? "?" : String(inferred)}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+        }}
+        className="w-9 rounded border bg-background px-1 text-center text-xs text-foreground"
+      />
+    </label>
+  );
+}
+
 function SyncDialog({
   open,
   onOpenChange,
@@ -400,12 +449,6 @@ function SyncDialog({
   onOpenChange: (open: boolean) => void;
   origin: string;
 }) {
-  const linkRef = useRef<HTMLAnchorElement>(null);
-  // React refuses javascript: URLs in props, so the bookmarklet is set directly.
-  useEffect(() => {
-    linkRef.current?.setAttribute("href", bookmarkletHref(origin));
-  });
-
   async function copyScript() {
     try {
       await navigator.clipboard.writeText(scraperSource(origin));
@@ -425,20 +468,17 @@ function SyncDialog({
             l&apos;app non conosce la tua password.
           </DialogDescription>
         </DialogHeader>
+        <ExtensionSync defaultSteps={["books", "sales"]} onDone={() => onOpenChange(false)} />
         <ol className="flex list-decimal flex-col gap-3 pl-5 text-sm">
           <li>
-            Trascina questo pulsante nella barra dei preferiti (una volta sola):{" "}
-            <a
-              ref={linkRef}
-              onClick={(event) => {
-                event.preventDefault();
-                toast.info("Trascinalo nella barra dei preferiti, poi usalo dal Bookshelf di KDP.");
+            <BookmarkletStep
+              origin={origin}
+              specific={{
+                href: bookmarkletHref(origin),
+                name: "Importa da KDP",
+                page: "il Bookshelf",
               }}
-              className="ml-1 inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground"
-            >
-              <UploadIcon className="size-3.5" />
-              Importa da KDP
-            </a>
+            />
           </li>
           <li>
             Apri il{" "}

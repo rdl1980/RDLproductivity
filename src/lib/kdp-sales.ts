@@ -5,7 +5,12 @@
  */
 import { z } from "zod";
 
-import type { KdpAccount } from "@/lib/kdp";
+import {
+  inAccountScope,
+  KDP_ACCOUNT_VALUES,
+  type KdpAccount,
+  type KdpAccountScope,
+} from "@/lib/kdp";
 
 // --- Sources (formats + KENP) --------------------------------------------------
 
@@ -30,7 +35,8 @@ export const SOURCE_COLORS: Record<SaleSource, string> = {
 // --- Import payload ------------------------------------------------------------
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data non valida.");
-const count = z.number().int().min(0).max(10_000_000);
+/** KDP nets returns into the day they happen, so a count can be negative. */
+const count = z.number().int().min(-10_000_000).max(10_000_000);
 const money = z.number().min(-1_000_000).max(10_000_000);
 
 /** [date, marketplace, titleKey, ebookUnits, paperbackUnits, hardcoverUnits, kenp,
@@ -144,8 +150,26 @@ export type SaleBook = {
   title: string;
   account: KdpAccount;
   series: string | null;
+  /** Pen name read from the Bookshelf; null when unknown. */
+  author?: string | null;
   asins: string[];
+  /** Set for title families no imported book owns ("key:" entries). */
+  titleKey?: string;
+  /** No book and no alias: shown as "Titolo non importato". */
+  unresolved?: boolean;
+  /** Position in its series (set by hand or read from the title). */
+  volume?: number | null;
 };
+
+/** Title families without a book, per account. */
+export function unresolvedCounts(books: SaleBook[]): Record<KdpAccount, number> {
+  const counts = Object.fromEntries(KDP_ACCOUNT_VALUES.map((a) => [a, 0])) as Record<
+    KdpAccount,
+    number
+  >;
+  for (const book of books) if (book.unresolved) counts[book.account]++;
+  return counts;
+}
 
 export type Sums = {
   royalty: number;
@@ -194,7 +218,7 @@ export function sumRecords(records: SaleRecord[], sources: ReadonlySet<SaleSourc
 export type SalesFilter = {
   from: string;
   to: string;
-  account: KdpAccount | "all";
+  account: KdpAccountScope;
   markets: ReadonlySet<string>;
   book: string | null;
 };
@@ -204,7 +228,7 @@ export function filterRecords(records: SaleRecord[], f: SalesFilter): SaleRecord
     (r) =>
       r.d >= f.from &&
       r.d <= f.to &&
-      (f.account === "all" || r.a === f.account) &&
+      inAccountScope(f.account, r.a) &&
       (f.markets.size === 0 || f.markets.has(r.m)) &&
       (f.book === null || r.book === f.book),
   );
@@ -220,8 +244,62 @@ export function addDays(key: string, days: number): string {
   return toKey(new Date(toDate(key).getTime() + days * DAY));
 }
 
+/** Months KDP may still revise: the incremental sync reads from the first of this many months back. */
+export const SALES_SYNC_MONTHS = 3;
+
+/**
+ * First day the incremental sync reads for an account, or null to read
+ * everything (no sales imported yet). Covers the last `SALES_SYNC_MONTHS`
+ * months, and never leaves a gap after the last import.
+ */
+export function salesSyncFrom(lastImportTo: string | null, today: string): string | null {
+  if (!lastImportTo) return null;
+  const [y, m] = today.split("-").map(Number);
+  const windowStart = new Date(Date.UTC(y, m - SALES_SYNC_MONTHS, 1)).toISOString().slice(0, 10);
+  const lastMonthStart = `${lastImportTo.slice(0, 7)}-01`;
+  return lastMonthStart < windowStart ? lastMonthStart : windowStart;
+}
+
 export function daysBetween(from: string, to: string): number {
   return Math.round((toDate(to).getTime() - toDate(from).getTime()) / DAY);
+}
+
+/**
+ * Days of `from`–`to` that the reports cover: from the first reported day of
+ * the account scope to the last one, so days KDP has not reported yet (today,
+ * a late import) and days before the first report do not dilute a daily
+ * average. Book and marketplace filters do not apply: a day without a sale of
+ * one book is still a covered day.
+ */
+export function coveredDays(
+  records: SaleRecord[],
+  account: KdpAccountScope,
+  from: string,
+  to: string,
+): number {
+  let first = "";
+  let last = "";
+  for (const r of records) {
+    if (!inAccountScope(account, r.a)) continue;
+    if (first === "" || r.d < first) first = r.d;
+    if (r.d <= to && r.d > last) last = r.d;
+  }
+  if (!first || !last) return 0;
+  const start = first > from ? first : from;
+  return last < start ? 0 : daysBetween(start, last) + 1;
+}
+
+/**
+ * The same days of the previous month: "2026-10-27" → 1–27 September. Days the
+ * previous month lacks are dropped ("2026-03-31" → 1–28 or 29 February).
+ */
+export function previousMonthToDate(today: string): { from: string; to: string } {
+  const lastOfPrevious = addDays(`${today.slice(0, 7)}-01`, -1);
+  const day = Math.min(Number(today.slice(8, 10)), Number(lastOfPrevious.slice(8, 10)));
+  return {
+    from: `${lastOfPrevious.slice(0, 7)}-01`,
+    to: `${lastOfPrevious.slice(0, 7)}-${String(day).padStart(2, "0")}`,
+  };
 }
 
 /** The equally long period just before [from, to]. */
@@ -341,22 +419,32 @@ export function change(current: number, previous: number): number | null {
 
 // --- Formatting -------------------------------------------------------------------
 
-const euro = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
-const euroCompact = new Intl.NumberFormat("it-IT", {
+// Thousands separator always on: by default Italian leaves 4-digit numbers ungrouped in
+// recent CLDR (browsers) but not in older ones (the server), and the page would not hydrate.
+const euro = new Intl.NumberFormat("it-IT", {
   style: "currency",
   currency: "EUR",
-  notation: "compact",
-  maximumFractionDigits: 1,
+  useGrouping: "always",
 });
-const integer = new Intl.NumberFormat("it-IT");
-const compact = new Intl.NumberFormat("it-IT", { notation: "compact", maximumFractionDigits: 1 });
+const integer = new Intl.NumberFormat("it-IT", { useGrouping: "always" });
+const decimal = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 1, useGrouping: "always" });
+
+/**
+ * Short numbers for chart axes ("1,2 mila", "3 Mln"), built by hand: the Intl
+ * compact notation differs between the server's and the browser's ICU data.
+ */
+function shortNumber(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${decimal.format(value / 1_000_000)} Mln`;
+  if (abs >= 10_000) return `${decimal.format(value / 1000)} mila`;
+  return integer.format(Math.round(value));
+}
 
 export const formatEuro = (value: number) => euro.format(value);
 export const formatEuroCompact = (value: number) =>
-  Math.abs(value) < 1000 ? euro.format(value) : euroCompact.format(value);
+  Math.abs(value) < 1000 ? euro.format(value) : `${shortNumber(value)} €`;
 export const formatInt = (value: number) => integer.format(Math.round(value));
-export const formatCompact = (value: number) =>
-  Math.abs(value) < 1000 ? integer.format(Math.round(value)) : compact.format(value);
+export const formatCompact = (value: number) => shortNumber(value);
 
 const dayLabel = new Intl.DateTimeFormat("it-IT", {
   day: "numeric",
@@ -372,4 +460,57 @@ const monthLabel = new Intl.DateTimeFormat("it-IT", {
 export function bucketLabel(start: string, granularity: Granularity): string {
   const date = toDate(start);
   return granularity === "month" ? monthLabel.format(date) : dayLabel.format(date);
+}
+
+/** Label of the books whose pen name is not known yet. */
+export const NO_PEN_NAME = "Pen name non letto";
+/** Label grouping the smaller pen names when there are too many to tell apart. */
+export const OTHER_PEN_NAMES = "Altri pen name";
+
+/**
+ * Sales split by pen name: the groups, largest royalty first (at most
+ * `limit` named ones, the rest summed in "Altri pen name", unknown last),
+ * and per bucket the sums of each group in that order.
+ */
+export function penNameSeries(
+  records: SaleRecord[],
+  penName: (book: string) => string | null | undefined,
+  from: string,
+  to: string,
+  granularity: Granularity,
+  sources: ReadonlySet<SaleSource>,
+  limit = 4,
+): { groups: { name: string; sums: Sums }[]; buckets: { start: string; sums: Sums[] }[] } {
+  const totals = groupSums(records, (r) => penName(r.book) || NO_PEN_NAME, sources);
+  const named = [...totals].filter(([name]) => name !== NO_PEN_NAME);
+  named.sort((a, b) => b[1].royalty - a[1].royalty);
+  const kept = named.length > limit ? named.slice(0, limit - 1) : named;
+  const groupOf = new Map<string, string>(kept.map(([name]) => [name, name]));
+  const names = kept.map(([name]) => name);
+  if (named.length > kept.length) names.push(OTHER_PEN_NAMES);
+  if (totals.has(NO_PEN_NAME)) names.push(NO_PEN_NAME);
+  const key = (r: SaleRecord) => {
+    const name = penName(r.book) || NO_PEN_NAME;
+    return name === NO_PEN_NAME ? name : (groupOf.get(name) ?? OTHER_PEN_NAMES);
+  };
+  const grouped = groupSums(records, key, sources);
+  const buckets = new Map<string, Map<string, SaleRecord[]>>();
+  for (let start = bucketStart(from, granularity); start <= to;) {
+    buckets.set(start, new Map());
+    start = nextBucket(start, granularity);
+  }
+  for (const r of records) {
+    const bucket = buckets.get(bucketStart(r.d, granularity));
+    if (!bucket) continue;
+    const list = bucket.get(key(r)) ?? [];
+    list.push(r);
+    bucket.set(key(r), list);
+  }
+  return {
+    groups: names.map((name) => ({ name, sums: grouped.get(name) ?? emptySums() })),
+    buckets: [...buckets].map(([start, byName]) => ({
+      start,
+      sums: names.map((name) => sumRecords(byName.get(name) ?? [], sources)),
+    })),
+  };
 }

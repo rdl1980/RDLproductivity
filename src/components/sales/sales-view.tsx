@@ -3,15 +3,18 @@
 import {
   ArrowDownRightIcon,
   ArrowUpRightIcon,
+  MegaphoneIcon,
   TrendingUpIcon,
   UploadIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { BarList } from "@/components/stats/bar-list";
 import { KdpTabs } from "@/components/kdp/kdp-tabs";
+import { BookmarkletStep } from "@/components/kdp/bookmarklet-step";
+import { ExtensionSync } from "@/components/kdp/extension-sync";
 import { LocalDateTime } from "@/components/local-date-time";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -30,14 +33,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { accountLabel, KDP_ACCOUNTS, type KdpAccount } from "@/lib/kdp";
+import Link from "next/link";
+
+import {
+  accountLabel,
+  inAccountScope,
+  KDP_ACCOUNT_VALUES,
+  KDP_ACCOUNTS,
+  KDP_CORE_LABEL,
+  type KdpAccount,
+  type KdpAccountScope,
+} from "@/lib/kdp";
+import { type AdRecord, acos, sumAds } from "@/lib/kdp-ads";
+import { daysSince, SALES_STALE_DAYS } from "@/lib/kdp-freshness";
+import { type PriceChange, priceImpacts } from "@/lib/kdp-prices";
+import { readThrough } from "@/lib/kdp-series";
+import { FORMAT_LABELS } from "@/lib/kdp-books";
 import { salesBookmarkletHref, salesCollectorSource } from "@/lib/kdp-sales-collector";
 import {
   addDays,
   autoGranularity,
   bucketLabel,
   change,
+  coveredDays,
   daysBetween,
+  emptySums,
   filterRecords,
   formatCompact,
   formatEuro,
@@ -48,19 +68,25 @@ import {
   groupSums,
   launchCurve,
   marketplaceLabel,
+  nextBucket,
+  previousMonthToDate,
   previousPeriod,
   SALE_SOURCES,
   type SaleBook,
   type SaleRecord,
   type SaleSource,
+  type Sums,
   SOURCE_COLORS,
   SOURCE_LABELS,
   sumRecords,
   timeSeries,
+  unresolvedCounts,
   weekdayAverages,
 } from "@/lib/kdp-sales";
+import { forecastMonth } from "@/lib/kdp-forecast";
 import { cn } from "@/lib/utils";
-import type { SalesImportInfo } from "@/server/queries/kdp-sales";
+import type { KdpGoals } from "@/server/queries/kdp-goals";
+import type { CatalogBook, SalesImportInfo } from "@/server/queries/kdp-sales";
 
 import {
   AreaLine,
@@ -73,8 +99,72 @@ import {
   Sparkline,
   StackedColumns,
 } from "./charts";
+import { GoalTile } from "./goal-tile";
+import { TitleAliasDialog } from "./title-alias-dialog";
 
-const PERIODS = [
+const dayMonthLabel = (day: string) =>
+  new Intl.DateTimeFormat("it-IT", { day: "numeric", month: "short", timeZone: "UTC" }).format(
+    new Date(`${day}T00:00:00Z`),
+  );
+
+type BookColumn =
+  | "title"
+  | "ebook"
+  | "paperback"
+  | "hardcover"
+  | "kenp"
+  | "royalty"
+  | "ads"
+  | "net"
+  | "first"
+  | "last";
+type BookSort = { column: BookColumn; desc: boolean };
+
+/** Column header of the books table: a click sorts by it, a second click reverses. */
+function SortHeader({
+  sort,
+  onSort,
+  column,
+  label,
+  right,
+}: {
+  sort: BookSort;
+  onSort: (sort: BookSort) => void;
+  column: BookColumn;
+  label: string;
+  right?: boolean;
+}) {
+  const active = sort.column === column;
+  return (
+    <th
+      className={cn("py-2 pr-3 font-medium", right && "text-right")}
+      aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"}
+    >
+      <button
+        type="button"
+        onClick={() =>
+          // Text and dates start ascending, numbers descending.
+          onSort({
+            column,
+            desc: active ? !sort.desc : column !== "title" && column !== "first",
+          })
+        }
+        className={cn(
+          "inline-flex items-center gap-0.5 hover:text-foreground",
+          active && "text-foreground",
+        )}
+      >
+        {label}
+        <span aria-hidden className="w-2.5">
+          {active ? (sort.desc ? "↓" : "↑") : ""}
+        </span>
+      </button>
+    </th>
+  );
+}
+
+export const PERIODS = [
+  { value: "mtd", label: "Mese corrente" },
   { value: "30d", label: "Ultimi 30 giorni" },
   { value: "90d", label: "Ultimi 90 giorni" },
   { value: "12m", label: "Ultimi 12 mesi" },
@@ -82,20 +172,20 @@ const PERIODS = [
   { value: "all", label: "Tutto lo storico" },
   { value: "custom", label: "Personalizzato" },
 ] as const;
-type Period = (typeof PERIODS)[number]["value"];
+export type Period = (typeof PERIODS)[number]["value"];
 
-const METRICS = [
+export const METRICS = [
   { value: "royalty", label: "Royalty" },
   { value: "units", label: "Copie" },
   { value: "kenp", label: "Pagine KENP" },
 ] as const;
-type Metric = (typeof METRICS)[number]["value"];
+export type Metric = (typeof METRICS)[number]["value"];
 
 export type SalesState = {
   period: Period;
   from: string;
   to: string;
-  account: KdpAccount | "all";
+  account: KdpAccountScope;
   markets: string[];
   sources: SaleSource[];
   book: string | null;
@@ -106,18 +196,26 @@ export type SalesState = {
 type Props = {
   records: SaleRecord[];
   books: SaleBook[];
+  catalog: CatalogBook[];
   imports: Partial<Record<KdpAccount, SalesImportInfo>>;
+  booksImportedAt: Partial<Record<KdpAccount, string>>;
+  goals: KdpGoals;
+  monthToDate: Record<KdpAccount, number>;
+  ads: AdRecord[];
+  prices: PriceChange[];
   today: string;
   initial: SalesState;
   origin: string;
 };
 
-function periodRange(
-  state: SalesState,
+export function periodRange(
+  state: Pick<SalesState, "period" | "from" | "to">,
   today: string,
   first: string,
 ): { from: string; to: string } {
   switch (state.period) {
+    case "mtd":
+      return { from: `${today.slice(0, 7)}-01`, to: today };
     case "30d":
       return { from: addDays(today, -29), to: today };
     case "90d":
@@ -143,7 +241,7 @@ function writeUrl(state: SalesState) {
     params.set("from", state.from);
     params.set("to", state.to);
   }
-  if (state.account !== "all") params.set("account", state.account);
+  if (state.account !== "core") params.set("account", state.account);
   if (state.markets.length) params.set("markets", state.markets.join(","));
   if (state.sources.length !== SALE_SOURCES.length) params.set("sources", state.sources.join(","));
   if (state.book) params.set("book", state.book);
@@ -153,15 +251,39 @@ function writeUrl(state: SalesState) {
   window.history.replaceState(null, "", query ? `?${query}` : window.location.pathname);
 }
 
-export function SalesView({ records, books, imports, today, initial, origin }: Props) {
-  const [state, setState] = useState(initial);
+export function SalesView({
+  records,
+  books,
+  catalog,
+  imports,
+  booksImportedAt,
+  goals,
+  monthToDate,
+  ads,
+  prices,
+  today,
+  initial,
+  origin,
+}: Props) {
+  // A link to a book nobody knows (deleted, or from another database) would filter everything out.
+  const [state, setState] = useState(() =>
+    initial.book === null ||
+    books.some((b) => b.key === initial.book) ||
+    catalog.some((c) => c.id === initial.book)
+      ? initial
+      : { ...initial, book: null },
+  );
   const [syncOpen, setSyncOpen] = useState(false);
-  const update = (patch: Partial<SalesState>) =>
-    setState((s) => {
-      const next = { ...s, ...patch };
-      writeUrl(next);
-      return next;
-    });
+  const [aliasing, setAliasing] = useState<SaleBook | null>(null);
+  // Books table narrowed to the title families without a book (from the banner).
+  const [onlyUnresolved, setOnlyUnresolved] = useState(false);
+  const [bookSort, setBookSort] = useState<BookSort>({ column: "royalty", desc: true });
+  // The URL is written outside the state updater: the router must not update during render.
+  const update = (patch: Partial<SalesState>) => {
+    const next = { ...state, ...patch };
+    setState(next);
+    writeUrl(next);
+  };
 
   const bookTitles = useMemo(() => new Map(books.map((b) => [b.key, b])), [books]);
   const first = records.length ? records[0].d : today;
@@ -177,7 +299,9 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `base` is rebuilt from these fields
     [records, range.from, range.to, state.account, state.markets, state.book],
   );
-  const prevRange = previousPeriod(range.from, range.to);
+  // Month to date compares with the same days of the previous month.
+  const prevRange =
+    state.period === "mtd" ? previousMonthToDate(today) : previousPeriod(range.from, range.to);
   const previous = useMemo(
     () => filterRecords(records, { ...base, ...prevRange }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
@@ -185,6 +309,90 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
   );
   const totals = sumRecords(current, sources);
   const prevTotals = sumRecords(previous, sources);
+  // Daily average over the days the reports cover, not the ones KDP has yet to send.
+  const days = coveredDays(records, state.account, range.from, range.to);
+  // Marketplace where each book sold most: the Amazon site to look an ASIN up on.
+  const topMarket = useMemo(() => {
+    const units = new Map<string, Map<string, number>>();
+    for (const r of records) {
+      const byMarket = units.get(r.book) ?? new Map<string, number>();
+      byMarket.set(r.m, (byMarket.get(r.m) ?? 0) + r.eu + r.pu + r.hu + r.k);
+      units.set(r.book, byMarket);
+    }
+    const top = new Map<string, string>();
+    for (const [book, byMarket] of units) {
+      const best = [...byMarket].sort((a, b) => b[1] - a[1])[0];
+      if (best) top.set(book, best[0].toLowerCase());
+    }
+    return top;
+  }, [records]);
+
+  // Month forecast: the filters apply, the period does not (it always reads
+  // the current month and the three before it).
+  const forecastFrom = addDays(today, -140);
+  const forecast = useMemo(
+    () =>
+      forecastMonth(
+        filterRecords(records, { ...base, from: forecastFrom, to: today }),
+        sources,
+        today,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
+    [records, forecastFrom, today, sources, state.account, state.markets, state.book],
+  );
+  const forecastByAccount = useMemo(
+    () =>
+      Object.fromEntries(
+        KDP_ACCOUNT_VALUES.map((account) => [
+          account,
+          forecastMonth(
+            filterRecords(records, {
+              account,
+              markets: new Set(),
+              book: null,
+              from: forecastFrom,
+              to: today,
+            }),
+            new Set(SALE_SOURCES),
+            today,
+          ).forecast,
+        ]),
+      ) as Record<KdpAccount, number>,
+    [records, forecastFrom, today],
+  );
+  const lastMonth = forecast.history.at(-1) ?? null;
+  const historyMean = forecast.history.length
+    ? forecast.history.reduce((sum, h) => sum + h.royalty, 0) / forecast.history.length
+    : null;
+  const forecastNote = [
+    `Finora ${formatEuro(forecast.monthToDate)}${
+      forecast.dataThrough && forecast.dataThrough < today
+        ? ` (dati al ${dayMonthLabel(forecast.dataThrough)})`
+        : ""
+    }`,
+    forecast.pace !== null ? `ritmo ${formatEuro(forecast.pace)}` : null,
+    historyMean !== null
+      ? `ultimi ${forecast.history.length} mesi ${formatEuro(historyMean)}${
+          forecast.trendPercent !== null
+            ? `, trend ${forecast.trendPercent >= 0 ? "+" : "−"}${Math.abs(
+                Math.round(forecast.trendPercent),
+              )}%/mese`
+            : ""
+        }`
+      : "nessun mese precedente",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const adFilter = (r: AdRecord, from: string, to: string) =>
+    r.d >= from &&
+    r.d <= to &&
+    inAccountScope(state.account, r.a) &&
+    (state.book === null || r.book === state.book);
+  const adsCurrent = ads.filter((r) => adFilter(r, range.from, range.to));
+  const adsPrevious = ads.filter((r) => adFilter(r, prevRange.from, prevRange.to));
+  const adTotals = sumAds(adsCurrent);
+  const adPrevTotals = sumAds(adsPrevious);
+  const hasAds = ads.length > 0;
   const series = timeSeries(current, range.from, range.to, granularity, sources);
 
   if (records.length === 0) {
@@ -202,6 +410,11 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
   // --- Derived datasets ---------------------------------------------------------
   const firstSale = new Map<string, string>();
   for (const r of records) if (!firstSale.has(r.book)) firstSale.set(r.book, r.d);
+  // Last day with copies or pages read: a return alone is not a sale.
+  const lastSale = new Map<string, string>();
+  for (const r of records) if (r.eu + r.pu + r.hu > 0 || r.k > 0) lastSale.set(r.book, r.d);
+  const dayLabel = (day: string | undefined) =>
+    day ? `${bucketLabel(day, "day")} ${day.slice(0, 4)}` : "–";
   const sourceSeries = (list: SaleSource[]): Series[] =>
     list
       .filter((s) => sources.has(s))
@@ -236,15 +449,75 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
     value: (running += b.sums.royalty),
   }));
 
+  const adSeries = series.map((b) => {
+    const next = nextBucket(b.start, granularity);
+    return {
+      start: b.start,
+      spend: adsCurrent
+        .filter((r) => r.d >= b.start && r.d < next)
+        .reduce((sum, r) => sum + r.spend, 0),
+    };
+  });
+  const adTrendSeries: Series[] = [
+    { key: "royalty", label: "Royalty", color: "var(--series-1)" },
+    { key: "spend", label: "Spesa Ads", color: "var(--series-2)" },
+  ];
+
   const byMarket = [...groupSums(current, (r) => r.m, sources)].sort(
     (a, b) => b[1].royalty - a[1].royalty,
   );
-  const byBook = [...groupSums(current, (r) => r.book, sources)].sort(
-    (a, b) => b[1].royalty - a[1].royalty,
-  );
+  const adSpendByBook = new Map<string, number>();
+  for (const ad of adsCurrent)
+    adSpendByBook.set(ad.book, (adSpendByBook.get(ad.book) ?? 0) + ad.spend);
+  const bookSums = groupSums(current, (r) => r.book, sources);
+  // Books advertised but unsold in the period still belong in the table.
+  for (const key of adSpendByBook.keys()) if (!bookSums.has(key)) bookSums.set(key, emptySums());
+  const byBook = [...bookSums].sort((a, b) => b[1].royalty - a[1].royalty);
+  const bookValue = (key: string, sums: Sums, column: BookColumn): number | string => {
+    switch (column) {
+      case "title":
+        return bookTitles.get(key)?.title ?? key;
+      case "ebook":
+      case "paperback":
+      case "hardcover":
+        return sums.bySource[column].units;
+      case "kenp":
+        return sums.kenp;
+      case "royalty":
+        return sums.royalty;
+      case "ads":
+        return adSpendByBook.get(key) ?? 0;
+      case "net":
+        return sums.royalty - (adSpendByBook.get(key) ?? 0);
+      case "first":
+        // Books without a first sale go last either way.
+        return firstSale.get(key) ?? (bookSort.desc ? "" : "9999");
+      case "last":
+        return lastSale.get(key) ?? (bookSort.desc ? "" : "9999");
+    }
+  };
+  const sortBooks = (rows: [string, Sums][]) =>
+    [...rows].sort((a, b) => {
+      const [x, y] = [
+        bookValue(a[0], a[1], bookSort.column),
+        bookValue(b[0], b[1], bookSort.column),
+      ];
+      const order =
+        typeof x === "number" && typeof y === "number"
+          ? x - y
+          : String(x).localeCompare(String(y), "it", { sensitivity: "base" });
+      // Ties keep the royalty order.
+      return (bookSort.desc ? -order : order) || b[1].royalty - a[1].royalty;
+    });
   const bySeries = [
     ...groupSums(current, (r) => bookTitles.get(r.book)?.series ?? "Senza collana", sources),
   ].sort((a, b) => b[1].royalty - a[1].royalty);
+  const unitsByBook = new Map([...bookSums].map(([key, sums]) => [key, sums.units]));
+  const seriesReports = readThrough(
+    books.map((b) => ({ ...b, volume: b.volume ?? null })),
+    unitsByBook,
+  );
+  const impacts = state.book ? priceImpacts(records, prices, state.book) : [];
   const weekdays = weekdayAverages(current, range.from, range.to, sources);
   const sparkBuckets = series.slice(-12);
   const bookTrend = (book: string) => {
@@ -304,6 +577,20 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
   }));
 
   const selectedBook = state.book ? bookTitles.get(state.book) : null;
+  // A book without sales (e.g. opened from the pen name page) still shows in the picker.
+  const unsold = state.book && !selectedBook ? catalog.find((c) => c.id === state.book) : undefined;
+  const filterBooks: SaleBook[] = unsold
+    ? [
+        ...books,
+        {
+          key: unsold.id,
+          title: unsold.title,
+          account: unsold.account,
+          series: unsold.series,
+          asins: [],
+        },
+      ]
+    : books;
   const avgPerUnit = totals.units
     ? (totals.royalty - totals.bySource.kenp.royalty) / totals.units
     : 0;
@@ -314,27 +601,22 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 sm:p-6">
       <Header onSync={() => setSyncOpen(true)} />
-      <p className="text-sm text-muted-foreground">
-        {KDP_ACCOUNTS.map(({ value, label }) => (
-          <span key={value} className="mr-4 inline-block">
-            {label}:{" "}
-            {imports[value] ? (
-              <>
-                aggiornato <LocalDateTime value={new Date(imports[value]!.importedAt)} />
-              </>
-            ) : (
-              "mai importato"
-            )}
-          </span>
-        ))}
-        <span className="inline-block">Royalty in EUR, stime KDP.</span>
-      </p>
+      <ImportStatus imports={imports} today={today} />
+      <UnresolvedBanner
+        books={books}
+        imports={imports}
+        booksImportedAt={booksImportedAt}
+        onShow={() => {
+          setOnlyUnresolved(true);
+          document.getElementById("sales-books")?.scrollIntoView({ behavior: "smooth" });
+        }}
+      />
 
       <Filters
         state={state}
         update={update}
         markets={marketsAll}
-        books={books}
+        books={filterBooks}
         range={range}
         granularity={granularity}
       />
@@ -358,13 +640,26 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
 
       <section
         aria-label="Riepilogo"
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7"
         data-testid="sales-kpis"
       >
-        <div className="flex flex-col gap-1 rounded-xl border p-4 lg:col-span-2">
+        <div className="flex flex-col gap-1 rounded-xl border p-4 lg:col-span-3 xl:col-span-2">
           <span className="text-sm text-muted-foreground">Royalty nel periodo</span>
           <span className="text-5xl font-semibold tracking-tight" data-testid="sales-hero">
             {formatEuro(totals.royalty)}
+          </span>
+          <span className="text-sm text-muted-foreground" data-testid="sales-daily-average">
+            {days ? (
+              <>
+                Media giornaliera{" "}
+                <span className="font-medium text-foreground tabular-nums">
+                  {formatEuro(totals.royalty / days)}
+                </span>{" "}
+                su {formatInt(days)} {days === 1 ? "giorno" : "giorni"}
+              </>
+            ) : (
+              "Media giornaliera –"
+            )}
           </span>
           <Delta
             value={change(totals.royalty, prevTotals.royalty)}
@@ -389,7 +684,66 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
           delta={totals.units && prevTotals.units ? change(avgPerUnit, prevAvgPerUnit) : null}
           previous={prevTotals.units ? formatEuro(prevAvgPerUnit) : "–"}
         />
+        <div className="flex flex-col gap-1 rounded-xl border p-4" data-testid="forecast-tile">
+          <span className="text-sm text-muted-foreground">Previsione del mese</span>
+          <span className="text-3xl font-semibold tabular-nums">
+            {formatEuro(forecast.forecast)}
+          </span>
+          {lastMonth ? (
+            <Delta
+              value={change(forecast.forecast, lastMonth.royalty)}
+              previous={formatEuro(lastMonth.royalty)}
+              label="vs mese scorso"
+            />
+          ) : null}
+          <span className="text-xs text-muted-foreground">{forecastNote}</span>
+        </div>
+        <GoalTile
+          goals={goals}
+          account={state.account}
+          monthToDate={monthToDate}
+          forecast={forecastByAccount}
+          today={today}
+        />
       </section>
+
+      {hasAds && (
+        <section
+          aria-label="Pubblicità"
+          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+          data-testid="ads-kpis"
+        >
+          <Tile
+            label="Spesa Ads"
+            value={formatEuro(adTotals.spend)}
+            delta={change(adTotals.spend, adPrevTotals.spend)}
+            previous={formatEuro(adPrevTotals.spend)}
+            invert
+          />
+          <Tile
+            label="Netto (royalty meno Ads)"
+            value={formatEuro(totals.royalty - adTotals.spend)}
+            delta={change(totals.royalty - adTotals.spend, prevTotals.royalty - adPrevTotals.spend)}
+            previous={formatEuro(prevTotals.royalty - adPrevTotals.spend)}
+          />
+          <Tile
+            label="ACoS"
+            value={acos(adTotals) === null ? "–" : `${Math.round(acos(adTotals)!)}%`}
+            delta={null}
+            previous={`vendite attribuite ${formatEuro(adTotals.sales)}`}
+            hint="spesa su vendite attribuite da Amazon"
+          />
+          <Tile
+            label="Spesa su royalty"
+            value={
+              totals.royalty > 0 ? `${Math.round((adTotals.spend / totals.royalty) * 100)}%` : "–"
+            }
+            delta={null}
+            previous={`${formatInt(adTotals.clicks)} clic, ${formatInt(adTotals.orders)} ordini`}
+            hint="quanto della royalty se ne va in pubblicità"
+          />
+        </section>
+      )}
 
       <Panel
         title="Andamento"
@@ -525,31 +879,102 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
         </Panel>
       </div>
 
-      <section className="flex flex-col gap-3 rounded-xl border p-4" aria-label="Libri">
+      <section
+        id="sales-books"
+        className="flex flex-col gap-3 rounded-xl border p-4"
+        aria-label="Libri"
+      >
         <div className="flex flex-col gap-0.5">
           <h2 className="font-semibold">Libri</h2>
           <p className="text-xs text-muted-foreground">
             Clicca un titolo per filtrare tutta la pagina su quel libro. Tendenza: ultimi{" "}
             {sparkBuckets.length} periodi.
           </p>
+          {onlyUnresolved && (
+            <p className="text-xs" data-testid="only-unresolved">
+              Solo i titoli senza libro.{" "}
+              <button
+                type="button"
+                onClick={() => setOnlyUnresolved(false)}
+                className="text-primary hover:underline"
+              >
+                Mostra tutti
+              </button>
+            </p>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[52rem] text-left text-sm" data-testid="sales-books">
             <thead>
               <tr className="border-b text-xs text-muted-foreground">
-                <th className="py-2 pr-3 font-medium">Libro</th>
-                <th className="py-2 pr-3 text-right font-medium">eBook</th>
-                <th className="py-2 pr-3 text-right font-medium">Cartaceo</th>
-                <th className="py-2 pr-3 text-right font-medium">Rigida</th>
-                <th className="py-2 pr-3 text-right font-medium">KENP</th>
-                <th className="py-2 pr-3 text-right font-medium">Royalty</th>
-                <th className="py-2 pr-3 text-right font-medium">Quota</th>
+                <SortHeader sort={bookSort} onSort={setBookSort} column="title" label="Libro" />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="ebook"
+                  label="eBook"
+                  right
+                />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="paperback"
+                  label="Cartaceo"
+                  right
+                />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="hardcover"
+                  label="Rigida"
+                  right
+                />
+                <SortHeader sort={bookSort} onSort={setBookSort} column="kenp" label="KENP" right />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="royalty"
+                  label="Royalty"
+                  right
+                />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="royalty"
+                  label="Quota"
+                  right
+                />
+                {hasAds && (
+                  <SortHeader sort={bookSort} onSort={setBookSort} column="ads" label="Ads" right />
+                )}
+                {hasAds && (
+                  <SortHeader
+                    sort={bookSort}
+                    onSort={setBookSort}
+                    column="net"
+                    label="Netto"
+                    right
+                  />
+                )}
                 <th className="py-2 pr-3 font-medium">Tendenza</th>
-                <th className="py-2 font-medium">Prima vendita</th>
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="first"
+                  label="Prima vendita"
+                />
+                <SortHeader
+                  sort={bookSort}
+                  onSort={setBookSort}
+                  column="last"
+                  label="Ultima vendita"
+                />
               </tr>
             </thead>
             <tbody>
-              {byBook.map(([key, s]) => {
+              {sortBooks(
+                onlyUnresolved ? byBook.filter(([key]) => bookTitles.get(key)?.unresolved) : byBook,
+              ).map(([key, s]) => {
                 const book = bookTitles.get(key);
                 return (
                   <tr key={key} className="border-b last:border-0">
@@ -563,6 +988,37 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
                       </button>
                       <span className="block text-xs text-muted-foreground">
                         {book ? accountLabel(book.account) : ""}
+                        {book?.unresolved && book.asins.length > 0 && (
+                          <>
+                            {" · "}
+                            {book.asins.map((asin, i) => (
+                              <span key={asin}>
+                                {i > 0 && ", "}
+                                <a
+                                  href={`https://www.${topMarket.get(key) ?? "amazon.it"}/dp/${asin}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-mono hover:underline"
+                                  title="Apri su Amazon per riconoscere il libro"
+                                >
+                                  {asin}
+                                </a>
+                              </span>
+                            ))}
+                          </>
+                        )}
+                        {book?.titleKey && (
+                          <>
+                            {" · "}
+                            <button
+                              type="button"
+                              onClick={() => setAliasing(book)}
+                              className="text-primary hover:underline"
+                            >
+                              {book.unresolved ? "Assegna titolo" : "Cambia titolo"}
+                            </button>
+                          </>
+                        )}
                       </span>
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums">
@@ -583,18 +1039,33 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
                         ? `${Math.round((s.royalty / totals.royalty) * 100)}%`
                         : "–"}
                     </td>
+                    {hasAds && (
+                      <td className="py-2 pr-3 text-right text-muted-foreground tabular-nums">
+                        {adSpendByBook.get(key) ? formatEuro(adSpendByBook.get(key)!) : "–"}
+                      </td>
+                    )}
+                    {hasAds && (
+                      <td
+                        className={cn(
+                          "py-2 pr-3 text-right font-medium tabular-nums",
+                          s.royalty - (adSpendByBook.get(key) ?? 0) < 0 &&
+                            "text-red-600 dark:text-red-400",
+                        )}
+                      >
+                        {formatEuro(s.royalty - (adSpendByBook.get(key) ?? 0))}
+                      </td>
+                    )}
                     <td className="py-2 pr-3">
                       <Sparkline
                         values={bookTrend(key)}
                         label={`Tendenza di ${book?.title ?? key}`}
                       />
                     </td>
+                    <td className="py-2 pr-3 text-muted-foreground tabular-nums">
+                      {dayLabel(firstSale.get(key))}
+                    </td>
                     <td className="py-2 text-muted-foreground tabular-nums">
-                      {firstSale.get(key)
-                        ? bucketLabel(firstSale.get(key)!, "day") +
-                          " " +
-                          firstSale.get(key)!.slice(0, 4)
-                        : "–"}
+                      {dayLabel(lastSale.get(key))}
                     </td>
                   </tr>
                 );
@@ -603,6 +1074,125 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
           </table>
         </div>
       </section>
+
+      {seriesReports.length > 0 && (
+        <Panel
+          title="Read-through delle collane"
+          description="Copie di ogni volume nel periodo e quante ne vende per 100 del volume precedente; l'ordine dei volumi si corregge in Libri e ASIN"
+          table={{
+            headers: ["Collana", "Volume", "Copie", "Dal precedente", "Dal primo"],
+            rows: seriesReports.flatMap((report) =>
+              report.volumes.map((v, i) => [
+                i === 0 ? `${report.series} (${accountLabel(report.account)})` : "",
+                `${v.volume}. ${v.title}`,
+                formatInt(v.units),
+                v.readThrough === null ? "–" : `${Math.round(v.readThrough)}%`,
+                i === report.volumes.length - 1 && report.overall !== null
+                  ? `${Math.round(report.overall)}%`
+                  : "",
+              ]),
+            ),
+          }}
+        >
+          <div className="flex flex-col gap-4" data-testid="read-through">
+            {seriesReports.map((report) => (
+              <div key={`${report.account}-${report.series}`} className="flex flex-col gap-1.5">
+                <span className="text-sm font-medium">
+                  {report.series}{" "}
+                  <span className="font-normal text-muted-foreground">
+                    · {accountLabel(report.account)}
+                    {report.overall !== null &&
+                      ` · dal primo all'ultimo volume ${Math.round(report.overall)}%`}
+                  </span>
+                </span>
+                <ol className="flex flex-wrap items-center gap-2 text-sm">
+                  {report.volumes.map((v, i) => (
+                    <li key={v.key} className="flex items-center gap-2">
+                      {i > 0 && (
+                        <span
+                          className={cn(
+                            "rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
+                            v.readThrough === null
+                              ? "bg-muted text-muted-foreground"
+                              : v.readThrough >= 50
+                                ? "bg-green-100 text-green-800 dark:bg-green-500/15 dark:text-green-300"
+                                : "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
+                          )}
+                        >
+                          {v.readThrough === null ? "→" : `→ ${Math.round(v.readThrough)}%`}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => update({ book: v.key })}
+                        className="rounded-md border px-2 py-1 text-left hover:bg-muted"
+                        title={v.title}
+                      >
+                        <span className="font-medium">Vol. {v.volume}</span>{" "}
+                        <span className="text-muted-foreground">{formatInt(v.units)} copie</span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {state.book && impacts.length > 0 && (
+        <Panel
+          title="Storico prezzi"
+          description="Prezzi di listino visti nel Bookshelf a ogni import, con la media giornaliera nei 14 giorni prima e dopo il cambio"
+          table={{
+            headers: [
+              "Dal",
+              "Formato",
+              "Prezzo",
+              "Prima: copie/giorno",
+              "Dopo: copie/giorno",
+              "Prima: royalty/giorno",
+              "Dopo: royalty/giorno",
+            ],
+            rows: impacts.map((i) => [
+              bucketLabel(i.change.date, "day") + " " + i.change.date.slice(0, 4),
+              FORMAT_LABELS[i.change.format],
+              i.previous ? `${i.previous} → ${i.change.price}` : i.change.price,
+              i.before.unitsPerDay.toFixed(2),
+              i.after.unitsPerDay.toFixed(2),
+              formatEuro(i.before.royaltyPerDay),
+              formatEuro(i.after.royaltyPerDay),
+            ]),
+          }}
+        >
+          <ol className="flex flex-col gap-2 text-sm" data-testid="price-history">
+            {impacts.map((i) => (
+              <li
+                key={`${i.change.format}-${i.change.date}`}
+                className="flex flex-wrap items-baseline gap-x-3 gap-y-1"
+              >
+                <span className="w-24 text-muted-foreground tabular-nums">
+                  {bucketLabel(i.change.date, "day")} {i.change.date.slice(0, 4)}
+                </span>
+                <span className="w-24 text-muted-foreground">{FORMAT_LABELS[i.change.format]}</span>
+                <span className="font-medium">
+                  {i.previous
+                    ? `${i.previous} → ${i.change.price}`
+                    : `${i.change.price} (primo prezzo visto)`}
+                </span>
+                {i.previous && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {i.days} giorni prima {i.before.unitsPerDay.toFixed(2)} copie/giorno,{" "}
+                    {formatEuro(i.before.royaltyPerDay)}/giorno · dopo{" "}
+                    {i.after.unitsPerDay.toFixed(2)} copie/giorno,{" "}
+                    {formatEuro(i.after.royaltyPerDay)}/giorno
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+        </Panel>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Panel
@@ -645,6 +1235,32 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
         </Panel>
       </div>
 
+      {hasAds && (
+        <Panel
+          title="Pubblicità"
+          description={`Spesa Ads e royalty per ${GRANULARITIES.find((g) => g.value === granularity)!.label.toLowerCase()}`}
+          table={{
+            headers: ["Periodo", "Spesa Ads", "Royalty", "Netto"],
+            rows: adSeries.map((b, i) => [
+              detail(b.start),
+              formatEuro(b.spend),
+              formatEuro(series[i].sums.royalty),
+              formatEuro(series[i].sums.royalty - b.spend),
+            ]),
+          }}
+        >
+          <Legend series={adTrendSeries} />
+          <MultiLine
+            xs={adSeries.map((_, i) => i)}
+            series={adTrendSeries}
+            values={[series.map((b) => b.sums.royalty), adSeries.map((b) => b.spend)]}
+            format={formatEuro}
+            xLabel={(i) => detail(adSeries[i]?.start ?? range.from)}
+            label="Spesa Ads e royalty"
+          />
+        </Panel>
+      )}
+
       {launchSeries.length > 0 && (
         <Panel
           title="Curve di lancio"
@@ -672,7 +1288,104 @@ export function SalesView({ records, books, imports, today, initial, origin }: P
       )}
 
       <SyncDialog open={syncOpen} onOpenChange={setSyncOpen} origin={origin} />
+      <TitleAliasDialog book={aliasing} catalog={catalog} onClose={() => setAliasing(null)} />
     </main>
+  );
+}
+
+/** Last import per account; amber when older than a week. */
+function ImportStatus({
+  imports,
+  today,
+}: {
+  imports: Partial<Record<KdpAccount, SalesImportInfo>>;
+  today: string;
+}) {
+  const now = new Date(`${today}T23:59:59Z`);
+  return (
+    <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+      {KDP_ACCOUNTS.map(({ value, label }) => {
+        const info = imports[value];
+        const days = daysSince(info?.importedAt ?? null, now);
+        const stale = days === null || days >= SALES_STALE_DAYS;
+        return (
+          <span key={value} className="inline-flex items-center gap-1.5">
+            {label}:{" "}
+            {info ? (
+              <>
+                aggiornato <LocalDateTime value={new Date(info.importedAt)} />
+              </>
+            ) : (
+              "mai importato"
+            )}
+            {stale && (
+              <span
+                data-testid="stale-badge"
+                className="rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              >
+                {days === null ? "da importare" : `${days} giorni fa`}
+              </span>
+            )}
+          </span>
+        );
+      })}
+      <span className="inline-block">Royalty in EUR, stime KDP.</span>
+    </p>
+  );
+}
+
+/** Title families the Bookshelf import does not know: the books page fixes most of them. */
+function UnresolvedBanner({
+  books,
+  imports,
+  booksImportedAt,
+  onShow,
+}: {
+  books: SaleBook[];
+  imports: Partial<Record<KdpAccount, SalesImportInfo>>;
+  booksImportedAt: Partial<Record<KdpAccount, string>>;
+  onShow: () => void;
+}) {
+  const counts = unresolvedCounts(books);
+  const entries = KDP_ACCOUNTS.filter(({ value }) => counts[value] > 0);
+  if (entries.length === 0) return null;
+  return (
+    <div
+      role="status"
+      data-testid="unresolved-banner"
+      className="flex flex-col gap-1 rounded-xl border border-amber-300/60 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+    >
+      {entries.map(({ value, label }) => {
+        const booksAt = booksImportedAt[value];
+        const salesAt = imports[value]?.importedAt;
+        // A Bookshelf imported after the sales cannot be the cause: KDP no longer lists them.
+        const bookshelfFresh = !!booksAt && (!salesAt || booksAt >= salesAt);
+        const n = counts[value];
+        return (
+          <span key={value}>
+            <strong>{n}</strong> {n === 1 ? "titolo" : "titoli"} senza libro in «{label}»:{" "}
+            {bookshelfFresh ? (
+              <>
+                il Bookshelf è aggiornato, quindi questi titoli non sono più su KDP (rimossi o non
+                pubblicati) oppure sono di un altro account. Dai loro un nome con «Assegna titolo»
+                nella tabella dei libri: gli ASIN si aprono su Amazon per riconoscerli.{" "}
+              </>
+            ) : (
+              <>
+                importa il Bookshelf di quell&apos;account da{" "}
+                <Link href="/kdp/libri" className="font-medium underline">
+                  Libri e ASIN
+                </Link>
+                , oppure assegna un titolo dalla tabella dei libri qui sotto.{" "}
+              </>
+            )}
+            <button type="button" onClick={onShow} className="font-medium underline">
+              Mostra
+            </button>
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -686,10 +1399,18 @@ function Header({ onSync }: { onSync: () => void }) {
         title="Vendite KDP"
         description="Storico di copie, pagine KENP e royalty dei tuoi libri, per periodo, mercato, formato e titolo."
         actions={
-          <Button onClick={onSync}>
-            <UploadIcon />
-            Aggiorna dati
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link href="/kdp/ads/importa">
+                <MegaphoneIcon />
+                Spesa Ads
+              </Link>
+            </Button>
+            <Button onClick={onSync}>
+              <UploadIcon />
+              Aggiorna dati
+            </Button>
+          </>
         }
       />
       <KdpTabs current="sales" />
@@ -697,20 +1418,31 @@ function Header({ onSync }: { onSync: () => void }) {
   );
 }
 
-function Delta({ value, previous }: { value: number | null; previous: string }) {
+export function Delta({
+  value,
+  previous,
+  invert,
+  label = "vs periodo precedente",
+}: {
+  value: number | null;
+  previous: string;
+  invert?: boolean;
+  label?: string;
+}) {
   if (value === null) {
     return (
       <span className="text-xs text-muted-foreground">Nessun dato nel periodo precedente</span>
     );
   }
   const up = value >= 0;
+  const good = invert ? !up : up;
   const Icon = up ? ArrowUpRightIcon : ArrowDownRightIcon;
   return (
     <span className="flex items-center gap-1 text-xs">
       <span
         className={cn(
           "flex items-center gap-0.5 font-medium",
-          up ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300",
+          good ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300",
         )}
       >
         <Icon className="size-3.5" aria-hidden />
@@ -722,32 +1454,46 @@ function Delta({ value, previous }: { value: number | null; previous: string }) 
           : `${up ? "+" : "−"}${Math.abs(Math.round(value))}`}
         %
       </span>
-      <span className="text-muted-foreground">vs periodo precedente ({previous})</span>
+      <span className="text-muted-foreground">
+        {label} ({previous})
+      </span>
     </span>
   );
 }
 
-function Tile({
+export function Tile({
   label,
   value,
   delta,
   previous,
+  invert,
+  hint,
 }: {
   label: string;
   value: string;
   delta: number | null;
   previous: string;
+  /** Up is bad (a cost): swap the colors. */
+  invert?: boolean;
+  /** Shown instead of the comparison when `delta` is null. */
+  hint?: string;
 }) {
   return (
     <div className="flex flex-col gap-1 rounded-xl border p-4" data-testid="stat-tile">
       <span className="text-sm text-muted-foreground">{label}</span>
       <span className="text-3xl font-semibold">{value}</span>
-      <Delta value={delta} previous={previous} />
+      {delta === null && hint ? (
+        <span className="text-xs text-muted-foreground">
+          {previous} · {hint}
+        </span>
+      ) : (
+        <Delta value={delta} previous={previous} invert={invert} />
+      )}
     </div>
   );
 }
 
-function Panel({
+export function Panel({
   title,
   description,
   actions,
@@ -865,12 +1611,13 @@ function Filters({
         <Field label="Account">
           <Select
             value={state.account}
-            onValueChange={(v) => update({ account: v as KdpAccount | "all" })}
+            onValueChange={(v) => update({ account: v as KdpAccountScope })}
           >
             <SelectTrigger className="w-48" aria-label="Account">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="core">{KDP_CORE_LABEL}</SelectItem>
               <SelectItem value="all">Tutti gli account</SelectItem>
               {KDP_ACCOUNTS.map(({ value, label }) => (
                 <SelectItem key={value} value={value}>
@@ -958,7 +1705,7 @@ function Filters({
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
@@ -967,7 +1714,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function ChipGroup({ label, children }: { label: string; children: React.ReactNode }) {
+export function ChipGroup({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div role="group" aria-label={label} className="flex flex-wrap items-center gap-1.5">
       <span className="mr-1 text-xs font-medium text-muted-foreground">{label}</span>
@@ -976,7 +1723,7 @@ function ChipGroup({ label, children }: { label: string; children: React.ReactNo
   );
 }
 
-function Chip({
+export function Chip({
   pressed,
   color,
   onClick,
@@ -1016,12 +1763,6 @@ function SyncDialog({
   onOpenChange: (open: boolean) => void;
   origin: string;
 }) {
-  const linkRef = useRef<HTMLAnchorElement>(null);
-  // React refuses javascript: URLs in props, so the bookmarklet is set directly.
-  useEffect(() => {
-    linkRef.current?.setAttribute("href", salesBookmarkletHref(origin));
-  });
-
   async function copyScript() {
     try {
       await navigator.clipboard.writeText(salesCollectorSource(origin));
@@ -1042,20 +1783,17 @@ function SyncDialog({
             dell&apos;account con quelli più recenti.
           </DialogDescription>
         </DialogHeader>
+        <ExtensionSync defaultSteps={["sales", "books"]} onDone={() => onOpenChange(false)} />
         <ol className="flex list-decimal flex-col gap-3 pl-5 text-sm">
           <li>
-            Trascina questo pulsante nella barra dei preferiti (una volta sola):{" "}
-            <a
-              ref={linkRef}
-              onClick={(event) => {
-                event.preventDefault();
-                toast.info("Trascinalo nella barra dei preferiti, poi usalo dai Report di KDP.");
+            <BookmarkletStep
+              origin={origin}
+              specific={{
+                href: salesBookmarkletHref(origin),
+                name: "Vendite KDP",
+                page: "i Report",
               }}
-              className="ml-1 inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground"
-            >
-              <UploadIcon className="size-3.5" />
-              Vendite KDP
-            </a>
+            />
           </li>
           <li>
             Apri i{" "}

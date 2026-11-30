@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { accountLabel, KDP_ACCOUNT_VALUES } from "@/lib/kdp";
+import { accountLabel, KDP_ACCOUNT_VALUES, type KdpAccount } from "@/lib/kdp";
+import { type AccountMatches, accountMismatch, likelyAccount } from "@/lib/kdp-accounts";
 import {
+  cleanAuthor,
   cleanSeries,
   importPayloadSchema,
   type MatchBook,
@@ -15,6 +17,7 @@ import {
 import { logActivity, q } from "@/server/activity";
 import { db, Prisma } from "@/server/db";
 import { applyBookChanges, type BookChange } from "@/server/kdp-automation";
+import { bookMatches } from "@/server/queries/kdp-accounts";
 import { parseFormats } from "@/server/queries/kdp-books";
 import { searchCards } from "@/server/queries/search";
 import { isAuthenticated } from "@/server/session";
@@ -96,6 +99,10 @@ export async function importKdpBooks(
   const { account, payload } = data;
   const importedAt = new Date();
   const kdpIds = payload.books.map((book) => book.kdpId);
+  // Importing one account's Bookshelf as the other would mark all of that
+  // account's books as missing and duplicate them here.
+  const mismatch = accountMismatch(account, await bookMatches(kdpIds), "libri");
+  if (mismatch) return fail(mismatch);
   const [previous, accountBooks] = await Promise.all([
     db.kdpBook.findMany({
       where: { account, kdpId: { in: kdpIds } },
@@ -110,12 +117,15 @@ export async function importKdpBooks(
   const changes: BookChange[] = [];
   const missing = await db.$transaction(
     async (tx) => {
+      // One import per account at a time: two would deadlock on the "missing" update.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`kdp.books.${account}`}))`;
       for (const book of payload.books) {
         const formats = toStoredFormats(book.formats, book.title);
         asins += formats.filter((f) => f.asin).length;
         const fields = {
           title: book.title,
           series: cleanSeries(book.series),
+          ...(book.author !== undefined && { author: cleanAuthor(book.author) }),
           formats: formats as Prisma.InputJsonValue,
           missingSince: null,
           importedAt,
@@ -126,6 +136,27 @@ export async function importKdpBooks(
           update: fields,
           select: { id: true },
         });
+        // Price history: one row per change, per format (the first import of
+        // a book, or of a book imported before this history existed, baselines it).
+        for (const format of formats) {
+          if (!format.price) continue;
+          const last = await tx.kdpPriceHistory.findFirst({
+            where: { bookId: saved.id, format: format.format },
+            orderBy: { seenAt: "desc" },
+            select: { price: true },
+          });
+          if (last?.price !== format.price) {
+            await tx.kdpPriceHistory.create({
+              data: {
+                bookId: saved.id,
+                format: format.format,
+                price: format.price,
+                market: format.market,
+                seenAt: importedAt,
+              },
+            });
+          }
+        }
         const transition = statusTransitions(
           previousFormats.get(book.kdpId) ?? null,
           formats,
@@ -248,4 +279,46 @@ export async function findLinkableCards(query: string): Promise<ActionResult<Lin
       listTitle: card.list.title,
     })),
   );
+}
+
+const detectBooksSchema = z.array(z.string().min(1).max(64)).max(2000);
+
+/** Which account already has these Bookshelf books, to preselect it on the import page. */
+export async function detectBooksAccount(
+  kdpIds: string[],
+): Promise<ActionResult<{ account: KdpAccount | null; matches: AccountMatches }>> {
+  if (!(await isAuthenticated())) return fail(UNAUTHORIZED);
+  const { data, error } = parse(detectBooksSchema, kdpIds);
+  if (!data) return fail(error);
+  const matches = await bookMatches(data);
+  return ok({ account: likelyAccount(matches), matches });
+}
+
+const volumeSchema = z.object({
+  bookId: idSchema,
+  /** Position in its series; null goes back to the number read from the title. */
+  volume: z.number().int().min(1).max(999).nullable(),
+});
+
+export async function setKdpBookVolume(input: z.input<typeof volumeSchema>): Promise<ActionResult> {
+  if (!(await isAuthenticated())) return fail(UNAUTHORIZED);
+  const { data, error } = parse(volumeSchema, input);
+  if (!data) return fail(error);
+  const book = await db.kdpBook.findUnique({
+    where: { id: data.bookId },
+    select: { title: true, volume: true },
+  });
+  if (!book) return fail("Libro non trovato.");
+  await db.kdpBook.update({ where: { id: data.bookId }, data: { volume: data.volume } });
+  await logActivity({
+    kind: "kdp.volume",
+    summary: data.volume
+      ? `${q(book.title)} segnato come volume ${data.volume} della collana`
+      : `Volume di ${q(book.title)} rimesso a quello letto dal titolo`,
+    entityIds: [data.bookId],
+    undo: [{ op: "update", model: "kdpBook", id: data.bookId, data: { volume: book.volume } }],
+  });
+  revalidatePath(PATH);
+  revalidatePath("/kdp/vendite");
+  return ok(undefined);
 }

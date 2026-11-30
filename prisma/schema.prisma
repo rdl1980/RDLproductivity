@@ -36,32 +36,33 @@ model List {
 }
 
 model Card {
-  id            String       @id @default(cuid())
-  listId        String
-  list          List         @relation(fields: [listId], references: [id], onDelete: Cascade)
-  title         String
-  description   String? // markdown
-  position      String // fractional index
-  startDate     DateTime?
-  dueDate       DateTime?
-  completed     Boolean      @default(false)
+  id             String          @id @default(cuid())
+  listId         String
+  list           List            @relation(fields: [listId], references: [id], onDelete: Cascade)
+  title          String
+  description    String? // markdown
+  position       String // fractional index
+  startDate      DateTime?
+  dueDate        DateTime?
+  completed      Boolean         @default(false)
   /// When the card was last completed (statistics); null while open.
-  completedAt   DateTime?
+  completedAt    DateTime?
   /// When the card entered its current list (time-in-list statistics).
-  listEnteredAt DateTime     @default(now())
+  listEnteredAt  DateTime        @default(now())
   /// 0 (highest) to 4 (lowest); null = no priority. Checked in the database.
-  priority      Int?
+  priority       Int?
   /// { rule, interval, timeZone }: completing the card creates the next occurrence.
-  recurrence    Json?
-  coverId       String?      @unique
-  cover         Attachment?  @relation("CardCover", fields: [coverId], references: [id], onDelete: SetNull)
-  attachments   Attachment[] @relation("CardAttachments")
-  kdpBookLinks  KdpBookLink[]
-  archived      Boolean      @default(false)
-  labels        CardLabel[]
-  checklists    Checklist[]
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  recurrence     Json?
+  coverId        String?         @unique
+  cover          Attachment?     @relation("CardCover", fields: [coverId], references: [id], onDelete: SetNull)
+  attachments    Attachment[]    @relation("CardAttachments")
+  kdpBookLinks   KdpBookLink[]
+  kdpSeriesBooks KdpSeriesBook[]
+  archived       Boolean         @default(false)
+  labels         CardLabel[]
+  checklists     Checklist[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   @@index([listId, position])
   @@index([dueDate])
@@ -210,19 +211,23 @@ model Attachment {
 // KDP publishing calendar: weekly tasks in two lanes (main and secondary
 // account), independent from boards.
 model KdpTask {
-  id        String   @id @default(cuid())
-  title     String
-  notes     String?
+  id          String          @id @default(cuid())
+  title       String
+  notes       String?
   /// "main" | "secondary". Checked in the database.
-  account   String
+  account     String
   /// "planned" (Pianificato) | "actual" (Reale): the sub-lane within the account. Checked in the database.
-  track     String   @default("planned")
-  /// Monday of the task's week (date only).
-  week      DateTime @db.Date
-  position  String // fractional index within (week, account, track)
-  done      Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  track       String          @default("planned")
+  /// Sunday of the task's week (date only).
+  week        DateTime        @db.Date
+  position    String // fractional index within (week, account, track)
+  done        Boolean         @default(false)
+  /// Formats the task publishes ("ebook" | "paperback" | "hardcover"): in the
+  /// "actual" lane each one uses a weekly KDP slot of that format.
+  formats     String[]        @default([])
+  seriesBooks KdpSeriesBook[]
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
 
   @@index([week, account, track, position])
 }
@@ -230,21 +235,31 @@ model KdpTask {
 // Books of a KDP account, imported from the Bookshelf (titles, formats, ASINs),
 // linked to the board cards about them.
 model KdpBook {
-  id           String        @id @default(cuid())
+  id           String            @id @default(cuid())
   /// "main" | "secondary". Checked in the database.
   account      String
   /// Bookshelf title id (the row id on kdp.amazon.com).
   kdpId        String
   title        String
   series       String?
+  /// Pen name from the Bookshelf's "by …" line; null until an import reads it.
+  author       String?
   /// KdpBookFormat[] (see src/lib/kdp-books.ts): status, ASIN, price, link.
   formats      Json
   /// Set when the last import of the account no longer listed the book.
   missingSince DateTime?
   importedAt   DateTime
+  /// Volume number in its series, set by hand; null = read from the title.
+  volume       Int?
   links        KdpBookLink[]
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  aliases      KdpTitleAlias[]
+  prices       KdpPriceHistory[]
+  ranks        KdpRank[]
+  /// Publication date set by hand; null = derived (see src/lib/kdp-series-catalog.ts).
+  publishedAt  DateTime?         @db.Date
+  seriesEntry  KdpSeriesBook?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
 
   @@unique([account, kdpId])
 }
@@ -269,6 +284,7 @@ model KdpBookLink {
   @@index([cardId])
   @@index([status])
 }
+
 // Daily sales of one title family (DIGITAL/PRINT/HARDCOVER ASINs) in one
 // marketplace, from the KDP Reports pages. Royalties are KDP's estimates in EUR.
 model KdpSale {
@@ -295,4 +311,270 @@ model KdpSale {
 
   @@unique([account, date, marketplace, titleKey])
   @@index([date])
+}
+
+// Title family of the sales reports (titleKey) that no imported book owns,
+// named by hand: either an existing book or a free title.
+model KdpTitleAlias {
+  id        String   @id @default(cuid())
+  /// "main" | "secondary". Checked in the database.
+  account   String
+  titleKey  String
+  bookId    String?
+  book      KdpBook? @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  title     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([account, titleKey])
+}
+
+// Daily Amazon Ads spend per advertised ASIN, from the "Advertised product"
+// report of the Ads console (one console, and currency, per marketplace).
+model KdpAdSpend {
+  id          String   @id @default(cuid())
+  /// "main" | "secondary". Checked in the database.
+  account     String
+  date        DateTime @db.Date
+  /// ISO 4217 code of the report; spend and sales are in it.
+  currency    String
+  campaign    String
+  asin        String
+  impressions Int      @default(0)
+  clicks      Int      @default(0)
+  spend       Float    @default(0)
+  /// Sales attributed by Amazon (7 or 14 days), report currency.
+  sales       Float    @default(0)
+  orders      Int      @default(0)
+
+  @@unique([account, date, currency, campaign, asin])
+  @@index([date])
+  @@index([asin])
+}
+
+// A list price seen on the Bookshelf: one row per change, per book and format.
+model KdpPriceHistory {
+  id     String   @id @default(cuid())
+  bookId String
+  book   KdpBook  @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  /// "ebook" | "paperback" | "hardcover"
+  format String
+  /// Price text as shown by KDP, e.g. "€4,99 EUR".
+  price  String
+  market String?
+  seenAt DateTime
+
+  @@index([bookId, format, seenAt])
+}
+
+// Amazon Best Sellers Rank and reviews of a book format, read once a day by
+// the browser extension from the public product page.
+model KdpRank {
+  id       String   @id @default(cuid())
+  bookId   String
+  book     KdpBook  @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  /// "ebook" | "paperback" | "hardcover"
+  format   String
+  asin     String
+  /// Marketplace code as in the formats ("IT", "US", ...), or "" when unknown.
+  market   String
+  date     DateTime @db.Date
+  /// Overall rank in its store (null when the page shows none).
+  rank     Int?
+  category String?
+  reviews  Int?
+  rating   Float?
+
+  @@unique([asin, market, date])
+  @@index([bookId, date])
+}
+
+// Robotti e Robotte: editorial calendar of the satirical channel. A piece
+// (scheda) goes out on a date and time slot, with one layer per platform.
+model ContentRubric {
+  /// Stable key, e.g. "il-trono".
+  value    String         @id
+  /// "robotti" | "scrittore": the calendar the rubric (and its pieces) belong to. Checked in the database.
+  project  String         @default("robotti")
+  name     String
+  /// "#RRGGBB"
+  color    String
+  position Int            @default(0)
+  pieces   ContentPiece[]
+
+  @@index([project])
+}
+
+model ContentPiece {
+  id              String           @id @default(cuid())
+  /// Stable code chosen by Claude, e.g. "ep002": the key of every MCP operation.
+  code            String           @unique
+  title           String
+  rubric          String
+  rubricRef       ContentRubric    @relation(fields: [rubric], references: [value], onUpdate: Cascade)
+  releaseDate     DateTime         @db.Date
+  /// "13:00" | "18:00" | "19:00". Checked in the database.
+  slot            String
+  /// Manual status: idea … pronto, or scartato ("programmato"/"pubblicato" come from the layers).
+  status          String           @default("idea")
+  /// "A" | "B" | "C" | "D" when overridden; null = computed from the date.
+  cycleWeek       String?
+  durationSeconds Int?
+  /// "9:16" | "16:9" | "immagini"
+  videoFormat     String?
+  summary         String?
+  videoFile       String?
+  coverFile       String?
+  script          String?
+  question        String?
+  voteOptions     String[]         @default([])
+  voteResult      String?
+  voteCloses      DateTime?        @db.Date
+  notes           String?
+  /// "rosario" | "claude"
+  createdBy       String
+  updatedBy       String
+  archivedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  layers          ContentLayer[]
+  history         ContentHistory[]
+
+  @@index([releaseDate, slot])
+}
+
+model ContentLayer {
+  id                String          @id @default(cuid())
+  pieceId           String
+  piece             ContentPiece    @relation(fields: [pieceId], references: [id], onDelete: Cascade)
+  /// "tiktok" | "youtube" | "instagram". Checked in the database.
+  platform          String
+  active            Boolean         @default(true)
+  /// "da preparare" | "pronto" | "programmato" | "pubblicato" | "problema"
+  publishStatus     String          @default("da preparare")
+  plannedAt         DateTime?
+  /// Set when plannedAt was moved by hand: moving the piece leaves it alone.
+  plannedAtManual   Boolean         @default(false)
+  publishedAt       DateTime?
+  url               String?
+  aiLabel           Boolean         @default(false)
+  coverChosen       Boolean         @default(false)
+  pinnedComment     String?
+  pinnedCommentDone Boolean         @default(false)
+  /// { [option]: count }
+  votes             Json            @default("{}")
+  /// Platform fields (see src/lib/content.ts): caption, YouTube title, …
+  details           Json            @default("{}")
+  notes             String?
+  metrics           ContentMetric[]
+
+  @@unique([pieceId, platform])
+}
+
+/// One reading of a layer's numbers; readings accumulate.
+model ContentMetric {
+  id           String       @id @default(cuid())
+  layerId      String
+  layer        ContentLayer @relation(fields: [layerId], references: [id], onDelete: Cascade)
+  measuredAt   DateTime
+  views        Int?
+  likes        Int?
+  comments     Int?
+  shares       Int?
+  saves        Int?
+  completion   Float?
+  newFollowers Int?
+  watchHours   Float?
+  createdAt    DateTime     @default(now())
+
+  @@index([layerId, measuredAt])
+}
+
+model ContentHistory {
+  id      String       @id @default(cuid())
+  pieceId String
+  piece   ContentPiece @relation(fields: [pieceId], references: [id], onDelete: Cascade)
+  /// "rosario" | "claude"
+  actor   String
+  summary String
+  at      DateTime     @default(now())
+
+  @@index([pieceId, at])
+}
+
+// Registry of the pen names: the contact and profile details of each author
+// name the Bookshelf shows. `name` matches KdpBook.author exactly.
+model KdpPenName {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  /// Who stands behind it (person or company), for the paperwork.
+  owner     String?
+  website   String?
+  email     String?
+  /// Amazon author page (Author Central).
+  amazonUrl String?
+  instagram String?
+  facebook  String?
+  tiktok    String?
+  /// Languages written in, e.g. "IT, ES".
+  languages String?
+  genres    String?
+  bio       String?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// A book series managed in Collane: one account and one pen name. Books on
+/// the Bookshelf join it by their series name (`kdpName`) or by an entry.
+model KdpSeries {
+  id             String          @id @default(cuid())
+  name           String
+  /// KDP account of every book. Checked in the database.
+  account        String
+  /// Pen name of every book, as in KdpBook.author / KdpPenName.name.
+  penName        String?
+  /// Series name on the Bookshelf, lowercased: books of the account with it belong here.
+  kdpName        String?
+  /// "active" | "paused" | "completed". Checked in the database.
+  status         String          @default("active")
+  /// Volumes planned in all; null = open-ended.
+  plannedVolumes Int?
+  language       String?
+  genre          String?
+  description    String?
+  notes          String?
+  books          KdpSeriesBook[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([account, kdpName])
+}
+
+/// A book of a series: planned or in progress (no KdpBook yet), or a
+/// Bookshelf book added by hand or carrying details (card, task, notes).
+model KdpSeriesBook {
+  id          String    @id @default(cuid())
+  seriesId    String
+  series      KdpSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  /// Working title; the KdpBook's title wins once linked.
+  title       String
+  /// Volume of a planned book; once linked, KdpBook.volume holds it.
+  volume      Int?
+  /// "idea" | "working" | "ready" | "published". Checked in the database.
+  status      String    @default("idea")
+  plannedDate DateTime? @db.Date
+  bookId      String?   @unique
+  book        KdpBook?  @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  taskId      String?
+  task        KdpTask?  @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  cardId      String?
+  card        Card?     @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  notes       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([seriesId])
+  @@index([cardId])
+  @@index([taskId])
 }

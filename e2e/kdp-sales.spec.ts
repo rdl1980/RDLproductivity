@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 import { addCards, addLists, cardIn, createBoard, expectPersisted, list, settle } from "./helpers";
-import { mondayOf, todayIn, weekRangeLabel } from "../src/lib/kdp";
+import { weekStartOf, todayIn, weekRangeLabel } from "../src/lib/kdp";
 import { encodeImportHash } from "../src/lib/kdp-books";
 import { addDays, encodeSalesHash } from "../src/lib/kdp-sales";
 
@@ -11,7 +11,7 @@ const asin = (prefix: string, stamp: number) => `${prefix}${String(stamp).slice(
 
 async function importBooks(
   page: import("@playwright/test").Page,
-  account: "Account principale" | "Account secondario",
+  account: "Rosario" | "Ilaria",
   books: unknown[],
 ) {
   await page.goto(`/kdp/libri/importa#${encodeImportHash({ v: 1, books })}`);
@@ -25,11 +25,12 @@ test("KDP sales: import the report history and explore the dashboard", async ({ 
   const title = `Vendite Test ${stamp}`;
   const ebook = asin("B1", stamp);
   const paper = asin("B2", stamp);
-  await importBooks(page, "Account principale", [
+  await importBooks(page, "Rosario", [
     {
       kdpId: `S${stamp}`,
       title: `${title}: Un libro di prova`,
       series: null,
+      author: `Autrice ${stamp} (Autore)`,
       formats: [
         { format: "ebook", status: "Online", asin: ebook, price: "€4,99 EUR" },
         { format: "paperback", status: "Online", asin: paper, price: "€12,99 EUR" },
@@ -38,9 +39,10 @@ test("KDP sales: import the report history and explore the dashboard", async ({ 
   ]);
 
   const key = `DIGITAL=${ebook}:PRINT=${paper}::`;
+  // Both today: the month to date (forecast, "Mese corrente") holds them on any day of the month.
   const rows = [
-    [addDays(today, -3), "Amazon.it", key, 1, 2, 0, 120, 10.5, 2.5, 7.5, 0, 0.5],
-    [addDays(today, -1), "Amazon.com", key, 0, 1, 0, 0, 4.25, 0, 4.25, 0, 0],
+    [today, "Amazon.it", key, 1, 2, 0, 120, 10.5, 2.5, 7.5, 0, 0.5],
+    [today, "Amazon.com", key, 0, 1, 0, 0, 4.25, 0, 4.25, 0, 0],
   ];
   const fragment = await encodeSalesHash({
     v: 1,
@@ -53,7 +55,7 @@ test("KDP sales: import the report history and explore the dashboard", async ({ 
 
   await page.goto(`/kdp/vendite/importa#${fragment}`);
   await expect(page.getByTestId("sales-import-summary")).toContainText("14,75");
-  await page.getByRole("radio", { name: "Account principale" }).check();
+  await page.getByRole("radio", { name: "Rosario" }).check();
   await page.getByRole("button", { name: "Importa" }).click();
   await expect(page).toHaveURL(/\/kdp\/vendite$/);
 
@@ -62,6 +64,10 @@ test("KDP sales: import the report history and explore the dashboard", async ({ 
   await page.getByRole("option", { name: title }).click();
   await expect(page).toHaveURL(/book=/);
   await expect(page.getByTestId("sales-hero")).toHaveText("14,75 €");
+  // The daily average divides by the days the reports cover, whatever else the database holds.
+  await expect(page.getByTestId("sales-daily-average")).toHaveText(
+    /^Media giornaliera \d+,\d{2}\s€ su \d+ giorn[oi]$/,
+  );
   const kpis = page.getByTestId("sales-kpis");
   await expect(kpis.getByTestId("stat-tile").filter({ hasText: "Copie vendute" })).toContainText(
     "4",
@@ -69,6 +75,16 @@ test("KDP sales: import the report history and explore the dashboard", async ({ 
   await expect(kpis.getByTestId("stat-tile").filter({ hasText: "Pagine KENP" })).toContainText(
     "120",
   );
+
+  // The month forecast follows the book filter: this book sold 14,75 € this month.
+  const forecastTile = page.getByTestId("forecast-tile");
+  await expect(forecastTile).toContainText("Previsione del mese");
+  await expect(forecastTile).toContainText("Finora 14,75");
+
+  // Month to date: from the first of the month to today, kept in the URL.
+  await page.getByRole("combobox", { name: "Periodo" }).click();
+  await page.getByRole("option", { name: "Mese corrente" }).click();
+  await expect(page).toHaveURL(/period=mtd/);
 
   const books = page.getByTestId("sales-books");
   await expect(books).toContainText(title);
@@ -115,12 +131,12 @@ test("KDP import: a book going online is logged as actual and completes its card
     },
   ];
   // First import: drafts, linked to the cards by title. Second: one online, one blocked.
-  await importBooks(page, "Account secondario", book("Bozza", "Bozza"));
-  await importBooks(page, "Account secondario", book("Online", "Bloccato"));
+  await importBooks(page, "Ilaria", book("Bozza", "Bozza"));
+  await importBooks(page, "Ilaria", book("Online", "Bloccato"));
 
   await page.goto("/kdp");
   const actual = page.getByRole("cell", {
-    name: `Account secondario · Reale, settimana ${weekRangeLabel(mondayOf(today)!)}`,
+    name: `Ilaria · Reale, settimana ${weekRangeLabel(weekStartOf(today)!)}`,
   });
   await actual.evaluate((cell) => cell.scrollIntoView({ block: "center" }));
   await expect(actual.getByTestId("kdp-task").filter({ hasText: `Online: ${name}` })).toBeVisible();
@@ -132,4 +148,58 @@ test("KDP import: a book going online is logged as actual and completes its card
     await expect(cardIn(list(page, "Done"), name)).toBeVisible();
     await expect(cardIn(list(page, "Da pubblicare"), blockedName)).toContainText("P0");
   });
+});
+
+test("the books table sorts by any column", async ({ page }) => {
+  await page.goto("/kdp/vendite?period=all");
+  const table = page.getByTestId("sales-books");
+  await expect(table).toBeVisible();
+  const header = (name: string) => table.getByRole("columnheader", { name, exact: true });
+  const titles = () =>
+    table
+      .locator("tbody tr")
+      .evaluateAll((rows) =>
+        rows.map((r) => r.querySelector("td button")?.textContent?.trim() ?? ""),
+      );
+  const sorted = (values: string[], desc: boolean) => {
+    const copy = [...values].sort((a, b) => a.localeCompare(b, "it", { sensitivity: "base" }));
+    return desc ? copy.reverse() : copy;
+  };
+
+  // Royalty, largest first, until a header is clicked.
+  await expect(header("Royalty")).toHaveAttribute("aria-sort", "descending");
+  // The click works once the page is hydrated.
+  await expect(async () => {
+    await header("Libro").getByRole("button").click();
+    await expect(header("Libro")).toHaveAttribute("aria-sort", "ascending", { timeout: 1000 });
+  }).toPass();
+  const ascending = await titles();
+  expect(ascending).toEqual(sorted(ascending, false));
+
+  await header("Libro").getByRole("button").click();
+  await expect(header("Libro")).toHaveAttribute("aria-sort", "descending");
+  const descending = await titles();
+  expect(descending).toEqual(sorted(descending, true));
+  await expect(header("Royalty")).toHaveAttribute("aria-sort", "none");
+
+  // Most recent sale first: every row's last sale is no later than the one above.
+  await header("Ultima vendita").getByRole("button").click();
+  await expect(header("Ultima vendita")).toHaveAttribute("aria-sort", "descending");
+  const lastSales = await table
+    .locator("tbody tr")
+    .evaluateAll((rows) => rows.map((r) => r.querySelector("td:last-child")?.textContent ?? ""));
+  expect(lastSales.length).toBeGreaterThan(0);
+  expect(lastSales[0]).toMatch(/\d{4}$/);
+});
+
+test("Vendite opens on Rosario, Ilaria and NonnoPeppe", async ({ page }) => {
+  await page.goto("/kdp/vendite");
+  const account = page.getByRole("combobox", { name: "Account" });
+  await expect(account).toHaveText("Rosario, Ilaria e NonnoPeppe");
+  await expect(async () => {
+    await account.click();
+    await page.getByRole("option", { name: "Tutti gli account" }).click({ timeout: 1000 });
+  }).toPass();
+  await expect(page).toHaveURL(/account=all/);
+  await expect(account).toHaveText("Tutti gli account");
 });

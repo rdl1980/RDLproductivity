@@ -12,7 +12,14 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import {
+  ArrowDownToLineIcon,
+  BookOpenIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -22,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
+  addWeeks,
   cellTasks,
   isoWeekNumber,
   KDP_ACCOUNTS,
@@ -30,25 +38,55 @@ import {
   type KdpTaskItem,
   type KdpTrack,
   laneLabel,
-  mondayOf,
-  monthLabel,
-  shiftMonth,
+  spanLabel,
   weekRangeLabel,
+  weekStartOf,
 } from "@/lib/kdp";
-import { positionAfter } from "@/lib/position";
+import type { KdpFormat } from "@/lib/kdp-books";
+import {
+  adjustmentKey,
+  SLOT_FORMAT_LABELS,
+  type SlotAdjustments,
+  type SlotLimits,
+  slotUsage,
+} from "@/lib/kdp-slots";
+import { positionAfter, positionsAfter } from "@/lib/position";
 import { cn } from "@/lib/utils";
-import { createKdpTask, deleteKdpTask, moveKdpTask, updateKdpTask } from "@/server/actions/kdp";
+import {
+  createKdpTask,
+  deleteKdpTask,
+  moveKdpTask,
+  setKdpSlotAdjustment,
+  setKdpSlotLimits,
+  shiftKdpPlannedWeek,
+  updateKdpTask,
+} from "@/server/actions/kdp";
 import type { ActionResult } from "@/server/actions/result";
 
 import { KdpTabs } from "./kdp-tabs";
+import { SlotBar, SlotLimitsDialog } from "./kdp-slots";
 import { KdpTaskDialog } from "./kdp-task-dialog";
 
 const NETWORK_ERROR = "Errore di rete, modifica annullata.";
 const isTemp = (id: string) => id.startsWith("temp-");
+/** The arrows move the view by this many weeks. */
+const STEP = 4;
 
-type Props = { month: string; weeks: string[]; tasks: KdpTaskItem[]; today: string };
+type Props = {
+  weeks: string[];
+  tasks: KdpTaskItem[];
+  today: string;
+  slotLimits: SlotLimits;
+  slotAdjustments: SlotAdjustments;
+};
 
-export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Props) {
+export function KdpCalendarView({
+  weeks,
+  tasks: initialTasks,
+  today,
+  slotLimits,
+  slotAdjustments,
+}: Props) {
   // Local copy for optimistic changes; reset when the server sends new data.
   const [source, setSource] = useState(initialTasks);
   const [tasks, setTasks] = useState(initialTasks);
@@ -56,9 +94,21 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
     setSource(initialTasks);
     setTasks(initialTasks);
   }
+  // Slot settings, optimistic like the tasks.
+  const [slotSource, setSlotSource] = useState({ slotLimits, slotAdjustments });
+  const [limits, setLimits] = useState(slotLimits);
+  const [adjustments, setAdjustments] = useState(slotAdjustments);
+  if (slotSource.slotLimits !== slotLimits || slotSource.slotAdjustments !== slotAdjustments) {
+    setSlotSource({ slotLimits, slotAdjustments });
+    setLimits(slotLimits);
+    setAdjustments(slotAdjustments);
+  }
+  const [editingLimits, setEditingLimits] = useState(false);
   const [dragging, setDragging] = useState<KdpTaskItem | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const currentWeek = mondayOf(today);
+  const currentWeek = weekStartOf(today);
+  const first = weeks[0];
+  const last = weeks[weeks.length - 1];
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -99,6 +149,7 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
       week,
       position: positionAfter(last?.position ?? null),
       done: false,
+      formats: [],
     };
     setTasks((current) => [...current, temp]);
     const result = await createKdpTask({ title, week, account, track }).catch(
@@ -116,6 +167,61 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
     void optimistic(patch(task.id, { done }), patch(task.id, { done: task.done }), () =>
       updateKdpTask({ id: task.id, done }),
     );
+  }
+
+  /** The whole "Pianificato" cell to the following week, after what is already there. */
+  async function shiftPlanned(week: string, account: KdpAccount) {
+    const moving = cellTasks(tasks, week, account, "planned");
+    if (moving.length === 0) return;
+    const next = addWeeks(week, 1);
+    const last = cellTasks(tasks, next, account, "planned").at(-1);
+    const positions = positionsAfter(last?.position ?? null, moving.length);
+    const target = new Map(moving.map((task, i) => [task.id, positions[i]]));
+    const result = await optimistic(
+      (current) =>
+        current.map((task) =>
+          target.has(task.id) ? { ...task, week: next, position: target.get(task.id)! } : task,
+        ),
+      (current) => current.map((task) => moving.find((m) => m.id === task.id) ?? task),
+      () => shiftKdpPlannedWeek({ week, account }),
+    );
+    if (result.ok)
+      toast.success(
+        `${moving.length === 1 ? "1 attività spostata" : `${moving.length} attività spostate`} alla settimana ${weekRangeLabel(next)}`,
+      );
+  }
+
+  async function adjustSlot(account: KdpAccount, week: string, format: KdpFormat, value: number) {
+    const key = adjustmentKey(account, week, format);
+    const before = adjustments[key] ?? 0;
+    const set = (v: number) =>
+      setAdjustments((current) => {
+        const next = { ...current };
+        if (v === 0) delete next[key];
+        else next[key] = v;
+        return next;
+      });
+    set(value);
+    const result = await setKdpSlotAdjustment({ account, week, format, adjustment: value }).catch(
+      (): ActionResult => ({ ok: false, error: NETWORK_ERROR }),
+    );
+    if (!result.ok) {
+      set(before);
+      toast.error(result.error);
+    }
+  }
+
+  async function saveLimits(next: SlotLimits) {
+    const before = limits;
+    setLimits(next);
+    const result = await setKdpSlotLimits(next).catch((): ActionResult => ({
+      ok: false,
+      error: NETWORK_ERROR,
+    }));
+    if (!result.ok) {
+      setLimits(before);
+      toast.error(result.error);
+    } else toast.success("Limiti salvati");
   }
 
   function onDragEnd({ active, over }: DragEndEvent) {
@@ -159,31 +265,37 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
       <PageHeader
         icon={BookOpenIcon}
         title="Calendario KDP"
-        description="Attività settimanali per i due account KDP, divise fra pianificato e reale. Trascina un'attività per spostarla in un'altra settimana, colonna o account."
+        description="Attività settimanali per account KDP, divise fra pianificato e reale. Nella colonna Reale vedi gli slot di pubblicazione liberi della settimana per formato. Trascina un'attività per spostarla in un'altra settimana, colonna o account."
         actions={
-          <nav aria-label="Mese" className="flex items-center gap-1">
-            <Button asChild variant="outline" size="icon" aria-label="Mese precedente">
-              <Link href={`/kdp?month=${shiftMonth(month, -1)}`}>
+          <nav aria-label="Settimane" className="flex items-center gap-1">
+            <Button asChild variant="outline" size="icon" aria-label="Settimane precedenti">
+              <Link href={`/kdp?week=${addWeeks(first, -STEP)}`}>
                 <ChevronLeftIcon />
               </Link>
             </Button>
             <Button asChild variant="outline">
               <Link href="/kdp">Oggi</Link>
             </Button>
-            <Button asChild variant="outline" size="icon" aria-label="Mese successivo">
-              <Link href={`/kdp?month=${shiftMonth(month, 1)}`}>
+            <Button asChild variant="outline" size="icon" aria-label="Settimane successive">
+              <Link href={`/kdp?week=${addWeeks(first, STEP)}`}>
                 <ChevronRightIcon />
               </Link>
             </Button>
           </nav>
         }
       />
-      {/* Tabs on the month row: the grid keeps its height on screen. */}
+      {/* Tabs on the range row: the grid keeps its height on screen. */}
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-        <h2 className="text-lg font-semibold" data-testid="kdp-month">
-          {monthLabel(month)}
+        <h2 className="text-lg font-semibold" data-testid="kdp-range">
+          {spanLabel(first, last)}
         </h2>
-        <KdpTabs current="calendar" />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => setEditingLimits(true)}>
+            <SlidersHorizontalIcon />
+            Limiti slot
+          </Button>
+          <KdpTabs current="calendar" />
+        </div>
       </div>
 
       <DndContext
@@ -194,13 +306,15 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
         onDragEnd={onDragEnd}
         onDragCancel={() => setDragging(null)}
       >
-        {/* Four lanes do not fit a phone: there the grid scrolls sideways, weeks stay put. */}
+        {/* The lanes do not fit a phone (nor, with four accounts, a narrow laptop): the grid
+            scrolls sideways, weeks stay put. */}
         <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
           <div
             role="table"
             aria-label="Calendario KDP"
             data-testid="kdp-calendar"
-            className="grid grid-cols-[4.5rem_repeat(4,minmax(8.5rem,1fr))] gap-1.5 sm:grid-cols-[6.5rem_repeat(4,minmax(0,1fr))] sm:gap-2"
+            className="grid grid-cols-[4.5rem_repeat(var(--lanes),minmax(8.5rem,1fr))] gap-1.5 sm:grid-cols-[6.5rem_repeat(var(--lanes),minmax(8rem,1fr))] sm:gap-2"
+            style={{ "--lanes": KDP_ACCOUNTS.length * KDP_TRACKS.length } as React.CSSProperties}
           >
             <div role="row" className="contents">
               <div
@@ -273,6 +387,24 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
                         current={current}
                         actual={track.value === "actual"}
                         onAdd={(title) => addTask(week, account.value, track.value, title)}
+                        slots={
+                          track.value === "actual" ? (
+                            <SlotBar
+                              account={account.value}
+                              week={week}
+                              usage={slotUsage(tasks, account.value, week, limits, adjustments)}
+                              onAdjust={(format, value) =>
+                                void adjustSlot(account.value, week, format, value)
+                              }
+                              onEditLimits={() => setEditingLimits(true)}
+                            />
+                          ) : cellTasks(tasks, week, account.value, "planned").length > 0 ? (
+                            <ShiftButton
+                              label={`Sposta le attività pianificate di ${account.label} alla settimana dopo`}
+                              onShift={() => void shiftPlanned(week, account.value)}
+                            />
+                          ) : null
+                        }
                       >
                         {cellTasks(tasks, week, account.value, track.value).map((task) => (
                           <TaskItem
@@ -304,7 +436,11 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
         onClose={() => setEditingId(null)}
         onSave={(fields) => {
           if (!editing) return;
-          const previous = { title: editing.title, notes: editing.notes };
+          const previous = {
+            title: editing.title,
+            notes: editing.notes,
+            formats: editing.formats,
+          };
           void optimistic(patch(editing.id, fields), patch(editing.id, previous), () =>
             updateKdpTask({ id: editing.id, ...fields }),
           );
@@ -322,9 +458,33 @@ export function KdpCalendarView({ month, weeks, tasks: initialTasks, today }: Pr
           });
         }}
         accountName={editing ? laneLabel(editing.account, editing.track) : ""}
+        actual={editing?.track === "actual"}
         weekName={editing ? weekRangeLabel(editing.week) : ""}
       />
+      <SlotLimitsDialog
+        open={editingLimits}
+        limits={limits}
+        onClose={() => setEditingLimits(false)}
+        onSave={(next) => void saveLimits(next)}
+      />
     </main>
+  );
+}
+
+function ShiftButton({ label, onShift }: { label: string; onShift: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onShift}
+      onPointerDown={(e) => e.stopPropagation()}
+      aria-label={label}
+      title={label}
+      data-testid="kdp-shift"
+      className="flex items-center gap-1 self-end rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
+    >
+      <ArrowDownToLineIcon className="size-3.5" />
+      Settimana dopo
+    </button>
   );
 }
 
@@ -334,6 +494,7 @@ function Cell({
   current,
   actual,
   onAdd,
+  slots,
   children,
 }: {
   id: string;
@@ -342,6 +503,8 @@ function Cell({
   /** "Reale" lane: tinted to tell it from the plan. */
   actual: boolean;
   onAdd: (title: string) => void;
+  /** Slots left this week ("Reale"), or the shift to next week ("Pianificato"). */
+  slots?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id });
@@ -368,6 +531,7 @@ function Cell({
         isOver && "ring-2 ring-ring",
       )}
     >
+      {slots}
       <ul className="flex flex-col gap-1.5 empty:hidden">{children}</ul>
       {adding ? (
         <form onSubmit={submit} className="flex flex-col gap-1.5">
@@ -463,6 +627,22 @@ function TaskItem({
       >
         {task.title}
         {task.notes && <span className="sr-only">, con note</span>}
+        {task.formats.length > 0 && (
+          <span
+            className="mt-1 flex flex-wrap gap-1"
+            aria-label={`Formati: ${task.formats.map((f) => SLOT_FORMAT_LABELS[f].short).join(", ")}`}
+          >
+            {task.formats.map((f) => (
+              <span
+                key={f}
+                aria-hidden
+                className="rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground"
+              >
+                {SLOT_FORMAT_LABELS[f].short}
+              </span>
+            ))}
+          </span>
+        )}
       </button>
     </li>
   );

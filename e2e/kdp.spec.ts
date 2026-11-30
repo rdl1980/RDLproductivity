@@ -1,10 +1,10 @@
 import { expect, test } from "./fixtures";
 import { dragTo, expectPersisted } from "./helpers";
-import { mondayOf, shiftMonth, todayIn, weekRangeLabel } from "../src/lib/kdp";
+import { todayIn, weekRangeLabel, weekStartOf } from "../src/lib/kdp";
 
 // The server reads "today" in the owner's zone.
 const today = todayIn(process.env.DEFAULT_TIME_ZONE ?? "Europe/Rome");
-const week = weekRangeLabel(mondayOf(today)!);
+const week = weekRangeLabel(weekStartOf(today)!);
 
 test("KDP calendar: add, complete, move between accounts and tracks, edit and delete tasks", async ({
   page,
@@ -12,25 +12,21 @@ test("KDP calendar: add, complete, move between accounts and tracks, edit and de
   const title = `Upload manoscritto ${Date.now()}`;
   await page.goto("/kdp");
   await expect(page.getByRole("heading", { name: "Calendario KDP" })).toBeVisible();
-  await expect(
-    page.getByRole("columnheader", { name: "Account principale", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("columnheader", { name: "Account secondario", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("columnheader", { name: "Account principale · Pianificato" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("columnheader", { name: "Account secondario · Reale" }),
-  ).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Rosario", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Ilaria", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Rosario · Pianificato" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Ilaria · Reale" })).toBeVisible();
+  // The third account has its own lanes.
+  await expect(page.getByRole("columnheader", { name: "NonnoPeppe", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "NonnoPeppe · Pianificato" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Mario", exact: true })).toBeVisible();
 
   // Planned on the main account, then moved to what really happened on the secondary.
   const main = page.getByRole("cell", {
-    name: `Account principale · Pianificato, settimana ${week}`,
+    name: `Rosario · Pianificato, settimana ${week}`,
   });
   const secondary = page.getByRole("cell", {
-    name: `Account secondario · Reale, settimana ${week}`,
+    name: `Ilaria · Reale, settimana ${week}`,
   });
 
   await main.getByRole("button", { name: /^Aggiungi attività/ }).click();
@@ -58,7 +54,7 @@ test("KDP calendar: add, complete, move between accounts and tracks, edit and de
 
   await task(secondary).getByRole("button", { name: title }).click();
   const dialog = page.getByRole("dialog", { name: "Attività KDP" });
-  await expect(dialog).toContainText("Account secondario · Reale");
+  await expect(dialog).toContainText("Ilaria · Reale");
   await dialog.getByLabel("Note").fill("ASIN B000TEST");
   await dialog.getByRole("button", { name: "Salva" }).click();
   await expectPersisted(page, async () => {
@@ -74,16 +70,23 @@ test("KDP calendar: add, complete, move between accounts and tracks, edit and de
   });
 });
 
-test("KDP calendar navigates by month, one row per week", async ({ page }) => {
-  await page.goto("/kdp?month=2026-10");
-  await expect(page.getByTestId("kdp-month")).toHaveText("Ottobre 2026");
-  // 28 Sep to 1 Nov: five weeks.
-  await expect(page.getByTestId("kdp-week")).toHaveCount(5);
-  await expect(page.getByRole("rowheader").first()).toContainText("28 set – 4 ott");
+test("KDP calendar shows eight Sunday-to-Saturday weeks from the chosen one", async ({ page }) => {
+  // Opens on the current week.
+  await page.goto("/kdp");
+  await expect(page.getByTestId("kdp-week")).toHaveCount(8);
+  await expect(page.getByRole("rowheader").first()).toContainText(week);
+  await expect(page.getByRole("rowheader").first()).toHaveAttribute("aria-current", "date");
 
-  await page.getByRole("link", { name: "Mese successivo" }).click();
-  await expect(page).toHaveURL(new RegExp(`month=${shiftMonth("2026-10", 1)}`));
-  await expect(page.getByTestId("kdp-month")).toHaveText("Novembre 2026");
-  // 1 November is a Sunday: its week starts in October.
-  await expect(page.getByRole("rowheader").first()).toContainText("26 ott – 1 nov");
+  // 1 October 2026 is a Thursday: its week starts on Sunday 27 September.
+  await page.goto("/kdp?week=2026-10-01");
+  await expect(page.getByRole("rowheader").first()).toContainText("27 set – 3 ott");
+  await expect(page.getByTestId("kdp-range")).toHaveText("27 set – 21 nov 2026");
+
+  await page.getByRole("link", { name: "Settimane successive" }).click();
+  await expect(page).toHaveURL(/week=2026-10-25/);
+  await expect(page.getByRole("rowheader").first()).toContainText("25 – 31 ott");
+
+  // Older links by month open on the month's first week.
+  await page.goto("/kdp?month=2026-11");
+  await expect(page.getByRole("rowheader").first()).toContainText("1 – 7 nov");
 });

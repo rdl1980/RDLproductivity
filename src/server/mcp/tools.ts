@@ -15,7 +15,19 @@ import {
   updateCardDetails,
 } from "@/server/actions/card-details";
 import { archiveCards, createCard, moveCard, updateCard } from "@/server/actions/cards";
-import { refreshKdpSuggestions, setKdpBookLink } from "@/server/actions/kdp-books";
+import {
+  refreshKdpSuggestions,
+  setKdpBookLink,
+  setKdpBookVolume,
+} from "@/server/actions/kdp-books";
+import {
+  deleteKdpSeries,
+  deleteKdpSeriesBook,
+  importKdpSeries,
+  saveKdpSeries,
+  saveKdpSeriesBook,
+} from "@/server/actions/kdp-series";
+import { getSeriesCatalog } from "@/server/queries/kdp-series";
 import {
   createChecklist,
   createChecklistItem,
@@ -37,12 +49,38 @@ import {
   saveBoardAsTemplate,
   saveCardAsTemplate,
 } from "@/server/actions/templates";
-import { mondayOf, monthWeeks, parseMonth } from "@/lib/kdp";
-import { createKdpTask, deleteKdpTask, moveKdpTask, updateKdpTask } from "@/server/actions/kdp";
+import {
+  accountLabel,
+  KDP_ACCOUNT_VALUES,
+  KDP_ACCOUNTS,
+  type KdpAccount,
+  monthWeeks,
+  parseMonth,
+  weekStartOf,
+} from "@/lib/kdp";
+import {
+  createKdpTask,
+  deleteKdpTask,
+  moveKdpTask,
+  shiftKdpPlannedWeek,
+  updateKdpTask,
+} from "@/server/actions/kdp";
+import { registerContentTools } from "@/server/mcp/content-tools";
 import { getSuperBoard } from "@/server/queries/aggregate";
-import { getKdpTasks } from "@/server/queries/kdp";
+import { getKdpSlotSettings, getKdpTasks } from "@/server/queries/kdp";
+import { KDP_FORMATS } from "@/lib/kdp-books";
+import { slotUsage } from "@/lib/kdp-slots";
 import { getKdpBooks } from "@/server/queries/kdp-books";
-import { getSalesSummary } from "@/server/queries/kdp-sales";
+import { setKdpGoal } from "@/server/actions/kdp-goals";
+import { setKdpTitleAlias } from "@/server/actions/kdp-sales";
+import { weekStartOf as kdpWeekStartOf, todayIn } from "@/lib/kdp";
+import { duePayouts, yearTransfers } from "@/lib/kdp-finance";
+import { getPayouts } from "@/server/queries/kdp-finance";
+import { getKdpGoals } from "@/server/queries/kdp-goals";
+import { getWeeklyReview } from "@/server/queries/review";
+import { getPenNameSummary, getSalesSummary } from "@/server/queries/kdp-sales";
+import { getPenNameRegistry } from "@/server/queries/kdp-pen-names";
+import { savePenName } from "@/server/actions/kdp-pen-names";
 import { getStats } from "@/server/queries/stats";
 import { compareAttachments } from "@/server/queries/compare";
 import { getArchive } from "@/server/queries/archive";
@@ -879,8 +917,8 @@ export function registerTools(server: McpServer) {
   // ---- KDP calendar ----
 
   const kdpAccount = z
-    .enum(["main", "secondary"])
-    .describe('KDP account lane: "main" (Account principale) or "secondary" (Account secondario)');
+    .enum(KDP_ACCOUNT_VALUES)
+    .describe(`KDP account: ${KDP_ACCOUNTS.map((a) => `"${a.value}" (${a.label})`).join(", ")}`);
   const kdpTrack = z
     .enum(["planned", "actual"])
     .describe(
@@ -889,7 +927,13 @@ export function registerTools(server: McpServer) {
   const kdpWeek = z
     .string()
     .describe(
-      "Any day of the week as YYYY-MM-DD; weeks run Monday to Sunday and are stored by their Monday",
+      "Any day of the week as YYYY-MM-DD; weeks run Sunday to Saturday and are stored by their Sunday",
+    );
+
+  const kdpFormats = z
+    .array(z.enum(KDP_FORMATS))
+    .describe(
+      "Formats the task publishes (ebook, paperback, hardcover); in the actual lane each uses a weekly slot",
     );
 
   defineTool(
@@ -898,8 +942,8 @@ export function registerTools(server: McpServer) {
     {
       title: "List KDP calendar tasks",
       description:
-        "Lists the tasks of the KDP calendar (separate from boards): weekly tasks in two account lanes " +
-        '(main and secondary), each split into "planned" and "actual". Give a month (YYYY-MM, all ' +
+        "Lists the tasks of the KDP calendar (separate from boards): weekly tasks in one lane per account " +
+        `(${KDP_ACCOUNT_VALUES.join(", ")}), each split into "planned" and "actual". Give a month (YYYY-MM, all ` +
         "weeks touching it) or a range of weeks.",
       inputSchema: z.object({
         month: z.string().optional().describe("Month as YYYY-MM"),
@@ -915,8 +959,8 @@ export function registerTools(server: McpServer) {
         const weeks = monthWeeks(valid);
         return ok(await getKdpTasks(weeks[0], weeks[weeks.length - 1]));
       }
-      const from = fromWeek ? mondayOf(fromWeek) : null;
-      const to = toWeek ? mondayOf(toWeek) : from;
+      const from = fromWeek ? weekStartOf(fromWeek) : null;
+      const to = toWeek ? weekStartOf(toWeek) : from;
       if (!from || !to) return fail("Indica month oppure fromWeek (e opzionalmente toWeek).");
       return ok(await getKdpTasks(from, to));
     },
@@ -936,10 +980,41 @@ export function registerTools(server: McpServer) {
         account: kdpAccount,
         track: kdpTrack.optional(),
         notes: z.string().optional(),
+        formats: kdpFormats.optional(),
       }),
       annotations: WRITE,
     },
     (input) => createKdpTask(input),
+  );
+
+  defineTool(
+    server,
+    "get_kdp_slots",
+    {
+      title: "Get KDP weekly publishing slots",
+      description:
+        "Weekly KDP publishing slots per account and format (KDP allows a few new titles per format " +
+        "each week, 2 by default, editable in the app): limit, used (actual-lane tasks carrying the " +
+        "format, plus manual corrections) and left. Give any day of the week; all accounts unless one is given.",
+      inputSchema: z.object({ week: kdpWeek, account: kdpAccount.optional() }),
+      annotations: READ,
+    },
+    async ({ week, account }) => {
+      const start = weekStartOf(week);
+      if (!start) return fail("Settimana non valida (usa AAAA-MM-GG).");
+      const [tasks, { limits, adjustments }] = await Promise.all([
+        getKdpTasks(start, start),
+        getKdpSlotSettings(),
+      ]);
+      const accounts = account ? [account] : KDP_ACCOUNT_VALUES;
+      return ok({
+        week: start,
+        accounts: accounts.map((a) => ({
+          account: a,
+          slots: slotUsage(tasks, a, start, limits, adjustments),
+        })),
+      });
+    },
   );
 
   defineTool(
@@ -955,6 +1030,7 @@ export function registerTools(server: McpServer) {
         title: z.string().optional(),
         notes: z.string().nullable().optional().describe("null clears the notes"),
         done: z.boolean().optional(),
+        formats: kdpFormats.optional(),
         week: kdpWeek.optional(),
         account: kdpAccount.optional(),
         track: kdpTrack.optional(),
@@ -976,7 +1052,7 @@ export function registerTools(server: McpServer) {
           return moveKdpTask({
             id: taskId,
             week: week ?? task.week.toISOString().slice(0, 10),
-            account: account ?? (task.account as "main" | "secondary"),
+            account: account ?? (task.account as KdpAccount),
             track,
           });
         });
@@ -997,6 +1073,21 @@ export function registerTools(server: McpServer) {
     ({ taskId }) => deleteKdpTask(taskId),
   );
 
+  defineTool(
+    server,
+    "shift_kdp_planned_week",
+    {
+      title: "Shift a planned KDP week",
+      description:
+        'Moves every task of an account\'s "planned" lane in a week (done ones too) to the ' +
+        "following week, after the tasks already there, keeping their order. Can be undone " +
+        "from the activity log.",
+      inputSchema: z.object({ week: kdpWeek, account: kdpAccount }),
+      annotations: WRITE,
+    },
+    ({ week, account }) => shiftKdpPlannedWeek({ week, account }),
+  );
+
   // ---- KDP books ----
 
   defineTool(
@@ -1005,10 +1096,11 @@ export function registerTools(server: McpServer) {
     {
       title: "List KDP books",
       description:
-        "Lists the books imported from the KDP Bookshelf (both accounts): title, series, formats " +
+        "Lists the books imported from the KDP Bookshelf (both accounts): title, series, author " +
+        "(pen name), formats " +
         "with status, ASIN, price and Amazon link, and the board cards linked to each book " +
         '(status "confirmed", or "suggested" = waiting for the user\'s confirmation). ' +
-        "Filter by text (title, series or ASIN), account or link state.",
+        "Filter by text (title, series, author or ASIN), account or link state.",
       inputSchema: z.object({
         query: z.string().max(200).optional(),
         account: kdpAccount.optional(),
@@ -1027,7 +1119,9 @@ export function registerTools(server: McpServer) {
           (links !== "unlinked" || !book.links.some((l) => l.status === "confirmed")) &&
           (links !== "suggested" || book.links.some((l) => l.status === "suggested")) &&
           (!needle ||
-            `${book.title} ${book.series ?? ""}`.toLowerCase().includes(needle) ||
+            `${book.title} ${book.series ?? ""} ${book.author ?? ""}`
+              .toLowerCase()
+              .includes(needle) ||
             book.formats.some((f) => f.asin?.toLowerCase().includes(needle))),
       );
       return ok(books);
@@ -1094,6 +1188,105 @@ export function registerTools(server: McpServer) {
 
   defineTool(
     server,
+    "list_kdp_pen_name_profiles",
+    {
+      title: "List the pen name registry",
+      description:
+        "Every KDP pen name (author line of the Bookshelf books, plus registry entries without " +
+        "books yet) with its saved details (owner, website, email, Amazon author page, social, " +
+        "languages, genres, bio, notes), its accounts and its books with each format's status, " +
+        "ASIN and price. Filter by text on the name.",
+      inputSchema: z.object({ query: z.string().max(200).optional() }),
+      annotations: READ,
+    },
+    async ({ query }) => {
+      const needle = query?.trim().toLowerCase();
+      const registry = await getPenNameRegistry();
+      return ok(
+        registry
+          .filter((e) => !needle || e.name.toLowerCase().includes(needle))
+          .map((e) => ({
+            name: e.name,
+            profile: e.profile,
+            accounts: e.accounts.map(accountLabel),
+            published: e.published,
+            books: e.books.map((b) => ({
+              title: b.title,
+              account: accountLabel(b.account),
+              series: b.series,
+              stillOnBookshelf: !b.missing,
+              formats: b.formats.map((f) => ({
+                format: f.format,
+                status: f.status,
+                asin: f.asin,
+                price: f.price,
+              })),
+            })),
+          })),
+      );
+    },
+  );
+
+  defineTool(
+    server,
+    "save_kdp_pen_name_profile",
+    {
+      title: "Save a pen name's details",
+      description:
+        "Creates or updates the registry entry of a pen name (the name exactly as on the books). " +
+        "Only the given fields change; an empty string clears one. Website and Amazon page must " +
+        "be http(s) links.",
+      inputSchema: z.object({
+        name: z.string().min(1).max(200),
+        owner: z.string().max(200).optional().describe("Person or company behind it"),
+        website: z.string().max(500).optional(),
+        email: z.string().max(200).optional(),
+        amazonUrl: z.string().max(500).optional().describe("Amazon author page"),
+        instagram: z.string().max(200).optional(),
+        facebook: z.string().max(200).optional(),
+        tiktok: z.string().max(200).optional(),
+        languages: z.string().max(100).optional().describe('e.g. "IT, ES"'),
+        genres: z.string().max(300).optional(),
+        bio: z.string().max(5000).optional(),
+        notes: z.string().max(5000).optional(),
+      }),
+      annotations: WRITE,
+    },
+    (input) => savePenName(input),
+  );
+
+  defineTool(
+    server,
+    "get_kdp_pen_names",
+    {
+      title: "Get KDP sales by pen name",
+      description:
+        "Sales grouped by pen name (the author line of each KDP book) between two dates: books, " +
+        "books sold, units, KENP, royalties (EUR, KDP estimates) and the previous period of the " +
+        "same length, plus ad spend. With `penName`, also every book of that pen name, sold or " +
+        "not, with its own figures and first/last sale.",
+      inputSchema: z.object({
+        from: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("First day, YYYY-MM-DD"),
+        to: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("Last day, YYYY-MM-DD"),
+        account: kdpAccount.optional(),
+        penName: z.string().max(200).optional().describe("Pen name to detail, as listed"),
+      }),
+      annotations: READ,
+    },
+    async ({ from, to, account, penName }) =>
+      from > to
+        ? fail("Intervallo non valido.")
+        : ok(await getPenNameSummary(from, to, account, penName)),
+  );
+
+  defineTool(
+    server,
     "archive_list_cards",
     {
       title: "Archive the cards of a list",
@@ -1115,4 +1308,299 @@ export function registerTools(server: McpServer) {
       return archiveCards({ listId, cardIds: cards.map((card) => card.id) });
     },
   );
+
+  defineTool(
+    server,
+    "set_kdp_title_alias",
+    {
+      title: "Name an unimported sales title",
+      description:
+        'The sales reports list title families by ASIN (titleKey, e.g. "DIGITAL=B0..:PRINT=B0..::"); ' +
+        'one that no imported Bookshelf book owns shows as "Titolo non importato". Assign it to an ' +
+        "imported book of the same account (its sales join the book's) or give it a free title. " +
+        "Both null remove the alias. Find titleKeys in get_kdp_sales (byBook entries with bookId null).",
+      inputSchema: z.object({
+        account: kdpAccount,
+        titleKey: z.string().min(1).max(200),
+        bookId: id("imported KDP book").nullable().optional(),
+        title: z.string().max(200).nullable().optional(),
+      }),
+      annotations: WRITE,
+    },
+    ({ account, titleKey, bookId, title }) =>
+      setKdpTitleAlias({ account, titleKey, bookId: bookId ?? null, title: title ?? null }),
+  );
+
+  defineTool(
+    server,
+    "get_weekly_review",
+    {
+      title: "Weekly review",
+      description:
+        "What happened in a week (Sunday to Saturday): cards completed and created, overdue cards, " +
+        "cards due next week, KDP calendar tasks with their done state, sales of the week against " +
+        "the previous one per account, top books, and month-to-date progress against royalty goals. " +
+        "Defaults to the current week.",
+      inputSchema: z.object({
+        week: kdpWeek.optional().describe("Any day of the week; default today"),
+      }),
+      annotations: READ,
+    },
+    async ({ week }) => {
+      const today = todayIn(DEFAULT_TIME_ZONE);
+      const start = week ? kdpWeekStartOf(week) : kdpWeekStartOf(today);
+      if (!start) return fail("Settimana non valida (usa AAAA-MM-GG).");
+      return ok(await getWeeklyReview(start, today));
+    },
+  );
+
+  defineTool(
+    server,
+    "get_kdp_payouts",
+    {
+      title: "Expected KDP payouts",
+      description:
+        "Royalty per sales month and account with the expected payment date (KDP pays about 60 days " +
+        "after the month ends) and whether it is already paid, plus the sums still due per pay date. " +
+        "EUR, estimates from the imported reports. Also the monthly royalty goals per account. " +
+        "With `year`, also the transfers paid in that calendar year per account (cash basis, for " +
+        "the Italian tax return 730): each transfer by marketplace and currency, received and due.",
+      inputSchema: z.object({
+        year: z.number().int().min(2000).max(2100).optional().describe("Calendar year, e.g. 2025"),
+      }),
+      annotations: READ,
+    },
+    async ({ year }) => {
+      const payouts = await getPayouts(todayIn(DEFAULT_TIME_ZONE));
+      return ok({
+        due: duePayouts(payouts),
+        payouts: payouts.slice(0, 36),
+        goals: await getKdpGoals(),
+        ...(year ? { yearTransfers: yearTransfers(payouts, year, KDP_ACCOUNT_VALUES) } : {}),
+      });
+    },
+  );
+
+  defineTool(
+    server,
+    "set_kdp_goal",
+    {
+      title: "Set monthly royalty goal",
+      description:
+        "Sets (or with null removes) the monthly royalty target in EUR of a KDP account.",
+      inputSchema: z.object({
+        account: kdpAccount,
+        monthlyRoyalty: z.number().min(0).max(1_000_000).nullable(),
+      }),
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    (input) => setKdpGoal(input),
+  );
+
+  defineTool(
+    server,
+    "set_kdp_book_volume",
+    {
+      title: "Set a book's volume in its series",
+      description:
+        "Fixes the position of an imported KDP book inside its series (read-through on the sales " +
+        "dashboard follows this order). null goes back to the number read from the title.",
+      inputSchema: z.object({
+        bookId: id("imported KDP book"),
+        volume: z.number().int().min(1).max(999).nullable(),
+      }),
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    (input) => setKdpBookVolume(input),
+  );
+
+  // ---- Collane (book series) ----
+  const accountEnum = z
+    .enum(KDP_ACCOUNT_VALUES)
+    .describe("KDP account: main=Rosario, secondary=Ilaria, third=NonnoPeppe, fourth=Mario");
+
+  defineTool(
+    server,
+    "list_kdp_series",
+    {
+      title: "List book series (Collane)",
+      description:
+        "Every managed book series with its account, pen name, Bookshelf series name, status and " +
+        "its books in reading order: Bookshelf books (formats, ASIN, status) and planned or " +
+        "in-progress ones (stage idea/working/ready/published, planned date), with publication " +
+        "date (manual, or derived from the 'Online' task week or the first sale; before=true " +
+        "means on or before that day), linked card and KDP task. Also the Bookshelf series names " +
+        "not managed yet. Filter by text (series, pen name, title) and account.",
+      inputSchema: z.object({
+        query: z.string().max(200).optional(),
+        account: accountEnum.optional(),
+      }),
+      annotations: READ,
+    },
+    async ({ query, account }) => {
+      const needle = query?.trim().toLowerCase();
+      const catalog = await getSeriesCatalog();
+      const series = catalog.series.filter(
+        (s) =>
+          (!account || s.account === account) &&
+          (!needle ||
+            [s.name, s.penName, s.kdpName, ...s.rows.map((r) => r.title)]
+              .filter(Boolean)
+              .some((v) => v!.toLowerCase().includes(needle))),
+      );
+      return ok({
+        series: series.map((s) => ({
+          id: s.id,
+          name: s.name,
+          account: s.account,
+          accountName: accountLabel(s.account),
+          penName: s.penName,
+          kdpName: s.kdpName,
+          status: s.status,
+          plannedVolumes: s.plannedVolumes,
+          language: s.language,
+          genre: s.genre,
+          description: s.description,
+          notes: s.notes,
+          counts: s.counts,
+          lastPublished: s.lastPublished,
+          nextPlanned: s.nextPlanned,
+          books: s.rows.map((r) => ({
+            entryId: r.entryId,
+            bookId: r.book?.id ?? null,
+            title: r.title,
+            volume: r.volume,
+            stage: r.stage,
+            plannedDate: r.plannedDate,
+            published: r.published,
+            stillOnBookshelf: r.book ? !r.book.missing : null,
+            penNameOnKdp: r.book?.author ?? null,
+            formats: r.book?.formats.map((f) => ({
+              format: f.format,
+              status: f.status,
+              asin: f.asin,
+              price: f.price,
+            })),
+            card: r.card,
+            task: r.task,
+            notes: r.notes,
+            possibleKdpBook: r.suggestion,
+          })),
+        })),
+        unmanagedKdpSeries: catalog.unmanaged.filter((u) => !account || u.account === account),
+      });
+    },
+  );
+
+  defineTool(
+    server,
+    "save_kdp_series",
+    {
+      title: "Create or update a book series",
+      description:
+        "Without id creates a series (name and account required). With id updates only the " +
+        "given fields; an empty string clears a text. A series has one account and one pen name. " +
+        "kdpName is the series name as on the KDP Bookshelf: the account's books with it join the " +
+        "series automatically.",
+      inputSchema: z.object({
+        id: id("series").optional(),
+        name: z.string().max(200).optional(),
+        account: accountEnum.optional(),
+        penName: z.string().max(200).optional(),
+        kdpName: z.string().max(300).optional(),
+        status: z.enum(["active", "paused", "completed"]).optional(),
+        plannedVolumes: z.number().int().min(1).max(999).nullable().optional(),
+        language: z.string().max(50).optional(),
+        genre: z.string().max(200).optional(),
+        description: z.string().max(5000).optional(),
+        notes: z.string().max(5000).optional(),
+      }),
+      annotations: WRITE,
+    },
+    (input) => saveKdpSeries(input),
+  );
+
+  defineTool(
+    server,
+    "import_kdp_series",
+    {
+      title: "Add series from the KDP Bookshelf",
+      description:
+        "Creates a series for each Bookshelf series name no series covers yet (see " +
+        "unmanagedKdpSeries in list_kdp_series), optionally only for one account or one name. " +
+        "The pen name is the most frequent author of its books.",
+      inputSchema: z.object({
+        account: accountEnum.optional(),
+        kdpName: z.string().max(300).optional(),
+      }),
+      annotations: WRITE,
+    },
+    (input) => importKdpSeries(input),
+  );
+
+  defineTool(
+    server,
+    "delete_kdp_series",
+    {
+      title: "Delete a book series",
+      description:
+        "Deletes a series and its planned books. Bookshelf books are not touched. Cannot be undone.",
+      inputSchema: z.object({ id: id("series") }),
+      annotations: DELETE,
+    },
+    (input) => deleteKdpSeries(input),
+  );
+
+  defineTool(
+    server,
+    "save_kdp_series_book",
+    {
+      title: "Add or update a book of a series",
+      description:
+        "Without id and bookId adds a planned book (title required). With bookId adds a KDP " +
+        "Bookshelf book of the same account (or updates its details). With id (entryId from " +
+        "list_kdp_series) updates it; passing bookId then links a planned book to the book it " +
+        "became on KDP. volume and publishedAt of a linked book are saved on the KDP book. Only " +
+        "given fields change; null clears. Dates are YYYY-MM-DD.",
+      inputSchema: z.object({
+        id: id("series book entry").optional(),
+        seriesId: id("series"),
+        bookId: id("imported KDP book").nullable().optional(),
+        title: z.string().max(300).optional(),
+        volume: z.number().int().min(1).max(999).nullable().optional(),
+        status: z
+          .enum(["idea", "working", "ready", "published"])
+          .optional()
+          .describe("Idea, In lavorazione, Pronto, Pubblicato"),
+        plannedDate: z.string().nullable().optional().describe("Planned release, YYYY-MM-DD"),
+        publishedAt: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Publication date set by hand on the KDP book, YYYY-MM-DD; null = derived"),
+        notes: z.string().max(5000).optional(),
+        cardId: id("card").nullable().optional(),
+        taskId: id("KDP calendar task (same account)").nullable().optional(),
+      }),
+      annotations: WRITE,
+    },
+    (input) => saveKdpSeriesBook(input),
+  );
+
+  defineTool(
+    server,
+    "delete_kdp_series_book",
+    {
+      title: "Remove a book from a series",
+      description:
+        "Deletes a planned book, or the details kept for a Bookshelf book (it stays in the series " +
+        "if KDP lists it under the series name). Undoable from the activity log.",
+      inputSchema: z.object({ id: id("series book entry") }),
+      annotations: DELETE,
+    },
+    (input) => deleteKdpSeriesBook(input),
+  );
+
+  // ---- Robotti e Robotte content calendar ----
+  registerContentTools((name, config, run) => defineTool(server, name, config, run));
 }
