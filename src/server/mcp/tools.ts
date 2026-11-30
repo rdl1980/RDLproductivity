@@ -82,6 +82,7 @@ import { getPenNameSummary, getSalesSummary } from "@/server/queries/kdp-sales";
 import { getPenNameRegistry } from "@/server/queries/kdp-pen-names";
 import { savePenName } from "@/server/actions/kdp-pen-names";
 import { getStats } from "@/server/queries/stats";
+import { compareAttachments } from "@/server/queries/compare";
 import { getArchive } from "@/server/queries/archive";
 import { getBoard, getBoards } from "@/server/queries/boards";
 import { getCalendarCards } from "@/server/queries/calendar";
@@ -445,6 +446,34 @@ export function registerTools(server: McpServer) {
       annotations: READ,
     },
     async () => ok(await getStats()),
+  );
+
+  defineTool(
+    server,
+    "compare_attachments",
+    {
+      title: "Compare two document attachments",
+      description:
+        "Compares two versions of a document attached to cards (.docx, .txt or .md; get the " +
+        "IDs from get_card). Returns counts of edited, added and removed paragraphs and words, " +
+        "then each change with its 1-based paragraph number in the old and/or new file. Edited " +
+        "paragraphs mark removed text as [-...-] and added text as {+...+}. Whitespace and empty " +
+        "paragraphs are ignored unless ignoreWhitespace is false.",
+      inputSchema: z.object({
+        oldAttachmentId: id("attachment holding the older version"),
+        newAttachmentId: id("attachment holding the newer version"),
+        ignoreWhitespace: z.boolean().optional(),
+        ignoreCase: z.boolean().optional(),
+        ignoreTypography: z
+          .boolean()
+          .optional()
+          .describe("Treat typographic quotes, dashes and ellipses as their plain forms"),
+        maxChanges: z.number().int().min(1).max(500).optional().describe("Default 100"),
+      }),
+      annotations: READ,
+    },
+    async ({ oldAttachmentId, newAttachmentId, maxChanges, ...options }) =>
+      compareAttachments(oldAttachmentId, newAttachmentId, options, maxChanges),
   );
 
   defineTool(

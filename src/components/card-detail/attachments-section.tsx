@@ -1,7 +1,8 @@
 "use client";
 
 import { upload } from "@vercel/blob/client";
-import { DownloadIcon, ImageIcon, PaperclipIcon, Trash2Icon } from "lucide-react";
+import { DownloadIcon, FileDiffIcon, ImageIcon, PaperclipIcon, Trash2Icon } from "lucide-react";
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -25,6 +26,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   storageKey,
 } from "@/lib/attachments";
+import { isComparableName } from "@/lib/document-text";
 import { cn } from "@/lib/utils";
 import { type AttachmentItem, registerAttachment } from "@/server/actions/attachments";
 
@@ -68,6 +70,7 @@ export function AttachmentsSection({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(0);
+  const comparable = attachments.filter((attachment) => isComparableName(attachment.name)).length;
 
   async function addFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
@@ -119,14 +122,24 @@ export function AttachmentsSection({
             </span>
           )}
         </h3>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={uploading > 0}
-          onClick={() => input.current?.click()}
-        >
-          {uploading > 0 ? "Caricamento…" : "Aggiungi"}
-        </Button>
+        <div className="flex items-center gap-2">
+          {comparable >= 2 && (
+            <Button variant="ghost" size="sm" asChild>
+              <Link href={`/confronta?card=${cardId}`}>
+                <FileDiffIcon />
+                Confronta versioni
+              </Link>
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={uploading > 0}
+            onClick={() => input.current?.click()}
+          >
+            {uploading > 0 ? "Caricamento…" : "Aggiungi"}
+          </Button>
+        </div>
         <input
           ref={input}
           type="file"
