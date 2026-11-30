@@ -398,6 +398,64 @@ test("Claude keeps the Robotti e Robotte calendar through MCP", async ({ page, r
   expect(plan.length).toBeGreaterThan(10);
   const rubrics = (await call("rubriche_elenco", {})) as unknown as { valore: string }[];
   expect(rubrics.map((r) => r.valore)).toContain("il-trono");
+
+  // The Ufficio Relazioni calendar: own plan and rubrics, 18:00, three platforms.
+  const officePlan = (await call("piano_leggi", { progetto: "ufficio" })) as unknown as {
+    rubrica: string;
+  }[];
+  expect(officePlan.map((r) => r.rubrica)).toEqual(["riav", "frase", "band", "chat", "caffe"]);
+  const officeRubrics = (await call("rubriche_elenco", { progetto: "ufficio" })) as unknown as {
+    valore: string;
+  }[];
+  expect(officeRubrics.map((r) => r.valore)).toEqual(
+    expect.arrayContaining(["riav", "frase", "band", "chat", "caffe", "posta"]),
+  );
+  expect(officeRubrics.map((r) => r.valore)).not.toContain("il-trono");
+  const officeMonday = new Date(Date.UTC(2042, 0, 6 + 7 * (stamp % 400)))
+    .toISOString()
+    .slice(0, 10);
+  const officeSlots = (await call("calendario_slot_vuoti", {
+    dal: officeMonday,
+    al: officeMonday,
+    progetto: "ufficio",
+  })) as unknown as { rubrica: string; fascia: string }[];
+  expect(officeSlots).toEqual([expect.objectContaining({ rubrica: "riav", fascia: "18:00" })]);
+  const officeCode = `riav${stamp}`;
+  const office = await call("contributo_salva", {
+    codice: officeCode,
+    titolo: "Riavvolgi MCP",
+    rubrica: "riav",
+    data_uscita: officeMonday,
+    fascia: "18:00",
+  });
+  expect(Object.keys(office.layers as object).sort()).toEqual(["instagram", "tiktok", "youtube"]);
+  const officeLayers = office.layers as Record<string, Record<string, unknown>>;
+  expect(officeLayers.instagram.tipo).toBe("Reel");
+  expect(officeLayers.youtube.tipo).toBe("Short");
+  expect(String(officeLayers.tiktok.data_ora_prevista)).toMatch(/T18:00:00\+0[12]:00$/);
+  const wrongSlot = (await mcp(request, accessToken, "tools/call", {
+    name: "contributo_salva",
+    arguments: {
+      codice: `riavx${stamp}`,
+      titolo: "X",
+      rubrica: "riav",
+      data_uscita: officeMonday,
+      fascia: "19:00",
+    },
+  })) as { isError?: boolean };
+  expect(wrongSlot.isError).toBe(true);
+  const robottiWeek = (await call("calendario_elenco", {
+    dal: officeMonday,
+    al: officeMonday,
+  })) as unknown as { codice: string }[];
+  expect(robottiWeek.some((p) => p.codice === officeCode)).toBe(false);
+  const officeWeek = (await call("calendario_elenco", {
+    dal: officeMonday,
+    al: officeMonday,
+    progetto: "ufficio",
+  })) as unknown as { codice: string }[];
+  expect(officeWeek.map((p) => p.codice)).toContain(officeCode);
+  await call("contributo_archivia", { codice: officeCode });
 });
 
 test("Claude reads the sales by pen name through MCP", async ({ page, request }) => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { BotIcon, FeatherIcon, RotateCcwIcon } from "lucide-react";
+import { RotateCcwIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -18,6 +18,7 @@ import { ContentTabs } from "./content-tabs";
 import { dayLabel } from "./content-ui";
 import { type PieceDraft, PieceDialog } from "./piece-dialog";
 import { ContentProjectProvider } from "./project-context";
+import { PROJECT_ICONS } from "./project-icon";
 import { ReminderSettings } from "./reminder-settings";
 
 const NETWORK = "Errore di rete, modifica annullata.";
@@ -95,7 +96,7 @@ function TodoView({ project, todo, rubrics, reminder }: Props) {
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-4 p-4 sm:p-6">
       <PageHeader
-        icon={project.value === "scrittore" ? FeatherIcon : BotIcon}
+        icon={PROJECT_ICONS[project.value]}
         title={project.label}
         description="Cosa c'è da fare sul calendario editoriale: dagli ultimi 60 giorni ai prossimi 7."
       />

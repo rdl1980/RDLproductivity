@@ -3,6 +3,7 @@
 import {
   BookOpenIcon,
   BotIcon,
+  BriefcaseIcon,
   CalendarDaysIcon,
   FeatherIcon,
   FileDiffIcon,
@@ -29,6 +30,7 @@ const PRIMARY_LINKS = [
   { href: "/collane", label: "Collane", icon: LibraryIcon },
   { href: "/robotti", label: "Robotti&Robotte", icon: BotIcon },
   { href: "/scrittore", label: "Rosario Di Leva", icon: FeatherIcon },
+  { href: "/ufficio", label: "Ufficio Relazioni", icon: BriefcaseIcon },
   { href: "/confronta", label: "Confronta", icon: FileDiffIcon },
 ] as const;
 
