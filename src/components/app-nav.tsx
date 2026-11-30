@@ -5,6 +5,7 @@ import {
   BotIcon,
   CalendarDaysIcon,
   FeatherIcon,
+  FileDiffIcon,
   FlameIcon,
   LayoutGridIcon,
   EllipsisIcon,
@@ -28,6 +29,7 @@ const PRIMARY_LINKS = [
   { href: "/collane", label: "Collane", icon: LibraryIcon },
   { href: "/robotti", label: "Robotti&Robotte", icon: BotIcon },
   { href: "/scrittore", label: "Rosario Di Leva", icon: FeatherIcon },
+  { href: "/confronta", label: "Confronta", icon: FileDiffIcon },
 ] as const;
 
 const AGGREGATE_LINKS = [
