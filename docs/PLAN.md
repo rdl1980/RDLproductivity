@@ -89,6 +89,7 @@ Stato: `[ ]` da fare · `[~]` in corso · `[x]` fatto
 - [x] Calendario KDP: ogni account diviso in Pianificato e Reale, drag fra le quattro corsie, scorrimento orizzontale su telefono, tool MCP con `track`
 - [x] Vendite KDP `/kdp/vendite`: import dello storico dai Report di KDP (bookmarklet, per giorno, titolo e mercato: copie per formato, pagine KENP, royalty in EUR), dashboard con filtri nell'URL, indicatori con confronto sul periodo precedente, andamento, cumulato, mix formati, mercati, collane, tabella libri con tendenza, giorno della settimana, calendario, curve di lancio; tool MCP `get_kdp_sales`
 - [x] Automazioni dall'import del Bookshelf: un formato che va online crea l'attività nella colonna Reale della settimana e completa la card collegata spostandola nella lista "Done"; un formato bloccato porta la card a P0 (tutto annullabile)
+- [x] Confronto versioni `/confronta`: due versioni di un documento (.docx, .txt, .md) dal computer o dagli allegati di una card (pulsante "Confronta versioni" con almeno due documenti allegati), vista affiancata o unica con parole tolte e aggiunte evidenziate, solo modifiche, opzioni per ignorare spazi, maiuscole e tipografia, navigazione fra le modifiche; tool MCP `compare_attachments`
 
 ## Dopo l'MVP (idee)
 

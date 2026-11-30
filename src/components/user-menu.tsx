@@ -4,6 +4,7 @@ import {
   ArchiveIcon,
   BarChart3Icon,
   DownloadIcon,
+  FileDiffIcon,
   HistoryIcon,
   LayoutTemplateIcon,
   LogOutIcon,
@@ -76,6 +77,12 @@ export function UserMenu({ name, signOut }: { name: string; signOut: () => Promi
           <Link href="/templates">
             <LayoutTemplateIcon />
             Template
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link href="/confronta">
+            <FileDiffIcon />
+            Confronta versioni
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
