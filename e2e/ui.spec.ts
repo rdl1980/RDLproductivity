@@ -105,7 +105,7 @@ test("main navigation: «Altro» groups the agenda views and works from the keyb
   // Keys pressed before hydration reach a plain button, not the menu.
   await page.waitForLoadState("networkidle");
   const nav = page.getByRole("navigation", { name: "Principale" });
-  for (const name of ["Board", "KDP", "Robotti&Robotte", "Rosario Di Leva"]) {
+  for (const name of ["Board", "KDP", "Robotti&Robotte", "Rosario Di Leva", "Confronta"]) {
     await expect(nav.getByRole("link", { name })).toBeVisible();
   }
   const more = nav.getByRole("button", { name: "Altro" });
