@@ -45,6 +45,6 @@ export async function refreshYouTubeMetrics(): Promise<ActionResult<{ message: s
   const run = await runYouTubeMetrics();
   if (!run) return fail("Salva prima la chiave YouTube.");
   revalidatePath("/connections");
-  revalidatePath("/robotti", "layout");
+  revalidatePath("/social", "layout");
   return run.ok ? ok({ message: run.message }) : fail(run.message);
 }

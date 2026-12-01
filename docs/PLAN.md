@@ -97,6 +97,7 @@ Stato: `[ ]` da fare · `[~]` in corso · `[x]` fatto
 - [x] Collane: volume letto dal titolo o impostato a mano, read-through fra i volumi in Vendite; storico dei prezzi di listino dagli import del Bookshelf con l'effetto sulle vendite
 - [x] Collane: voce di menu per le serie pubblicate e in lavorazione (account e pen name per collana, libri pianificati collegabili al libro KDP, a card e attività, data di pubblicazione a mano o ricavata), 6 tool MCP
 - [x] Robotti&Robotte: calendario editoriale del canale (specifica in `docs/specifiche-calendario-contenuti.md`) con schede, layer per piattaforma, metriche, voti, piano settimanale A/B/C/D, pannello «Da fare» e 13 tool MCP
+- [x] Social: una voce di menu con selettore dei canali (Robotti & Robotte, Rosario Di Leva scrittore, Ufficio Relazioni, Squadra Corta IT ed EN), stesse funzioni per ogni canale, redirect dalle vecchie URL, promemoria Telegram escludibile per canale, `progetto` MCP su tutti i canali
 - [x] Confronto versioni `/confronta`: due versioni di un documento (.docx, .txt, .md) dal computer o dagli allegati di una card (pulsante "Confronta versioni" con almeno due documenti allegati), vista affiancata o unica con parole tolte e aggiunte evidenziate, solo modifiche, opzioni per ignorare spazi, maiuscole e tipografia, navigazione fra le modifiche; tool MCP `compare_attachments`
 
 ## Dopo l'MVP (idee)

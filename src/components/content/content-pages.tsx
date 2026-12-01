@@ -63,7 +63,7 @@ export async function ContentCalendarPage({
 
   return (
     <ContentCalendarView
-      key={`${view}-${anchor}`}
+      key={`${project}-${view}-${anchor}`}
       project={PROJECTS[project]}
       view={view}
       anchor={anchor}

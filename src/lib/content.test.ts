@@ -6,7 +6,14 @@ import {
   DEFAULT_PLAN,
   defaultLayers,
   effectiveStatus,
+  CONTENT_PROJECTS,
+  DEFAULT_PLANS,
+  DETAILS_SCHEMAS,
+  isContentProject,
+  PLATFORM_LABELS,
+  PLATFORMS,
   PROJECTS,
+  SLOTS,
   WRITER_DEFAULT_PLAN,
   emptySlots,
   isoInZone,
@@ -66,6 +73,14 @@ describe("layers and status", () => {
     expect(defaultLayers("carosello", "19:00")).toEqual([
       { platform: "instagram", details: { kind: "Carosello" } },
     ]);
+  });
+
+  it("gives the YouTube channels one YouTube layer, format chosen per piece", () => {
+    for (const project of ["ufficio-relazioni", "squadra-corta-it", "squadra-corta-en"] as const) {
+      expect(defaultLayers("qualsiasi", "19:00", project)).toEqual([
+        { platform: "youtube", details: {} },
+      ]);
+    }
   });
 
   it("derives programmato and pubblicato from the active layers", () => {
@@ -270,5 +285,64 @@ describe("writer project", () => {
     expect(new Set(week.map((s) => s.rubric)).size).toBe(7);
     expect(week.every((s) => PROJECTS.scrittore.slots.includes(s.slot))).toBe(true);
     expect(codePrefix("la-parola-della-settimana")).toBe("parola");
+  });
+});
+
+describe("social channels", () => {
+  it("lists five channels under /social, the old two keeping their keys", () => {
+    expect(CONTENT_PROJECTS).toEqual([
+      "robotti",
+      "scrittore",
+      "ufficio-relazioni",
+      "squadra-corta-it",
+      "squadra-corta-en",
+    ]);
+    for (const project of CONTENT_PROJECTS) {
+      expect(PROJECTS[project].value).toBe(project);
+      expect(PROJECTS[project].path).toBe(`/social/${project}`);
+    }
+    expect(PROJECTS["squadra-corta-en"]).toMatchObject({
+      label: "Squadra Corta EN",
+      platforms: ["youtube"],
+      slots: ["13:00", "19:00"],
+      cycles: true,
+    });
+  });
+
+  it("keys match the format the database checks", () => {
+    for (const project of CONTENT_PROJECTS) {
+      expect(project).toMatch(/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/);
+    }
+    for (const platform of PLATFORMS) expect(platform).toMatch(/^[a-z][a-z0-9]*$/);
+    for (const slot of SLOTS) expect(slot).toMatch(/^([01][0-9]|2[0-3]):[0-5][0-9]$/);
+  });
+
+  it("only offers known platforms and slots", () => {
+    for (const project of CONTENT_PROJECTS) {
+      for (const p of PROJECTS[project].platforms) expect(PLATFORMS).toContain(p);
+      for (const s of PROJECTS[project].slots) expect(SLOTS).toContain(s);
+    }
+  });
+
+  it("every platform has a label and a details schema", () => {
+    for (const platform of PLATFORMS) {
+      expect(PLATFORM_LABELS[platform]).toBeTruthy();
+      expect(DETAILS_SCHEMAS[platform].safeParse({}).success).toBe(true);
+    }
+    expect(DETAILS_SCHEMAS.linkedin.strict().safeParse({ caption: "Ciao" }).success).toBe(true);
+    expect(DETAILS_SCHEMAS.linkedin.strict().safeParse({ title: "No" }).success).toBe(false);
+  });
+
+  it("new channels start with an empty plan", () => {
+    expect(DEFAULT_PLANS["ufficio-relazioni"]).toEqual([]);
+    expect(DEFAULT_PLANS.robotti).toBe(DEFAULT_PLAN);
+    expect(DEFAULT_PLANS.scrittore).toBe(WRITER_DEFAULT_PLAN);
+  });
+
+  it("recognises channel keys", () => {
+    expect(isContentProject("squadra-corta-it")).toBe(true);
+    expect(isContentProject("robotti")).toBe(true);
+    expect(isContentProject("altro")).toBe(false);
+    expect(isContentProject(undefined)).toBe(false);
   });
 });

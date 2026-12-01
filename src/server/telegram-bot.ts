@@ -91,10 +91,20 @@ async function todayText(baseUrl: string): Promise<string> {
       `• ${late}${escapeHtml(c.title)} · ${escapeHtml(c.board.title)} (${hhmm(c.dueDate)})`,
     );
   }
-  for (const { project, todo: list } of todo) {
-    const items = list.open.filter((i) => i.date <= today);
-    lines.push("", `<b>${escapeHtml(PROJECTS[project].label)} da fare (${items.length})</b>`);
-    if (items.length === 0) lines.push("Niente in sospeso.");
+  // Social channels: only those with something due today or overdue.
+  const channels = todo
+    .map(({ project, todo: list }) => ({
+      project,
+      items: list.open.filter((i) => i.date <= today),
+    }))
+    .filter(({ items }) => items.length > 0);
+  if (channels.length === 0) lines.push("", "<b>Social da fare</b>", "Niente in sospeso.");
+  for (const { project, items } of channels) {
+    const url = `${baseUrl}${PROJECTS[project].path}/da-fare`;
+    lines.push(
+      "",
+      `<b><a href="${url}">${escapeHtml(PROJECTS[project].label)}</a> da fare (${items.length})</b>`,
+    );
     for (const i of items.slice(0, 25)) {
       lines.push(
         `• ${i.date < today ? "⚠️ " : ""}${escapeHtml(i.text)}${i.code ? ` [${i.code}]` : ""}`,

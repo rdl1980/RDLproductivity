@@ -17,7 +17,7 @@ test("week view: an empty slot becomes a piece, its layers drive the status, pla
   const code = `ui${stamp}`;
   const title = `Trono UI ${stamp}`;
 
-  await page.goto(`/robotti?view=settimana&date=${monday}`);
+  await page.goto(`/social/robotti?view=settimana&date=${monday}`);
   await expect(page.getByTestId("content-week")).toBeVisible();
   await expect(page.getByTestId("cycle-week")).toHaveText(/Settimana [ABCD]/);
 
@@ -83,7 +83,7 @@ test("week view: an empty slot becomes a piece, its layers drive the status, pla
   await page.keyboard.press("Escape");
   await expect(page.locator(`[data-code="${code}"]`)).toHaveCount(0);
 
-  await page.goto(`/robotti?view=elenco&date=${monday}`);
+  await page.goto(`/social/robotti?view=elenco&date=${monday}`);
   const list = page.getByTestId("content-list");
   await expect(list).not.toContainText(code);
   await page.getByLabel("Archiviate").check();
@@ -96,7 +96,7 @@ test("month view shows the pieces as dots and links to their week", async ({ pag
   const stamp = Date.now();
   const monday = ownWeek(stamp + 7);
   const code = `mese${stamp}`;
-  await page.goto(`/robotti?view=settimana&date=${monday}`);
+  await page.goto(`/social/robotti?view=settimana&date=${monday}`);
   await page.getByRole("button", { name: "Nuova scheda" }).click();
   const dialog = page.getByTestId("piece-dialog");
   await dialog.getByLabel("Codice (es. ep002)").fill(code);
@@ -108,7 +108,7 @@ test("month view shows the pieces as dots and links to their week", async ({ pag
   await expect(dialog.getByRole("tab")).toHaveText(["Instagram"]);
   await page.keyboard.press("Escape");
 
-  await page.goto(`/robotti?view=mese&date=${addDays(monday, 6)}`);
+  await page.goto(`/social/robotti?view=mese&date=${addDays(monday, 6)}`);
   const day = page
     .getByTestId("month-day")
     .filter({ has: page.locator(`[title^="Mese ${stamp}"]`) });
@@ -122,7 +122,7 @@ test("a cell adds a piece inline with the next code of the rubric", async ({ pag
   const stamp = Date.now();
   const monday = ownWeek(stamp + 14);
   const title = `In cella ${stamp}`;
-  await page.goto(`/robotti?view=settimana&date=${monday}`);
+  await page.goto(`/social/robotti?view=settimana&date=${monday}`);
 
   const cell = page.getByRole("cell", { name: /13:00 extra/ }).nth(2);
   await cell.getByRole("button", { name: /Aggiungi contenuto/ }).click();
@@ -145,7 +145,7 @@ test("the week starts from yesterday and the to-do tab checks items off", async 
   test.setTimeout(90_000);
   const stamp = Date.now();
   const title = `Da fare ${stamp}`;
-  await page.goto("/robotti");
+  await page.goto("/social/robotti");
   // Yesterday, then today.
   const headers = page.getByTestId("content-week").getByRole("columnheader");
   await expect(headers.nth(2)).toHaveAttribute("aria-current", "date");
@@ -171,7 +171,7 @@ test("the week starts from yesterday and the to-do tab checks items off", async 
   }).toPass();
 
   await page.getByRole("link", { name: /^Da fare/ }).click();
-  await expect(page).toHaveURL(/\/robotti\/da-fare/);
+  await expect(page).toHaveURL(/\/social\/robotti\/da-fare/);
   const item = page.getByTestId("todo-item").filter({ hasText: `Da programmare: ${title}` });
   await expect(item).toHaveCount(1);
   await item.getByRole("checkbox").click();
@@ -179,13 +179,13 @@ test("the week starts from yesterday and the to-do tab checks items off", async 
     await expect(page.getByTestId("todo-item").filter({ hasText: title })).toHaveCount(0);
   });
   // Done means scheduled: the layer is now «programmato».
-  await page.goto("/robotti");
+  await page.goto("/social/robotti");
   await expect(
     page.locator(`[data-testid="content-piece"]`, { hasText: title }).getByTestId("layer-badge"),
   ).toHaveAttribute("data-status", "programmato");
 
   // An empty slot is only remembered as done, and can be put back.
-  await page.goto("/robotti/da-fare");
+  await page.goto("/social/robotti/da-fare");
   const slot = page.locator('[data-testid="todo-item"][data-kind="slot"]').first();
   const text = (await slot.getByRole("button").textContent())!;
   await slot.getByRole("checkbox").click();

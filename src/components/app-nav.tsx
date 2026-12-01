@@ -2,14 +2,13 @@
 
 import {
   BookOpenIcon,
-  BotIcon,
   CalendarDaysIcon,
-  FeatherIcon,
   FileDiffIcon,
   FlameIcon,
   LayoutGridIcon,
   EllipsisIcon,
   LibraryIcon,
+  Share2Icon,
   SunIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -27,8 +26,7 @@ const PRIMARY_LINKS = [
   { href: "/boards", label: "Board", icon: LayoutGridIcon },
   { href: "/kdp", label: "KDP", icon: BookOpenIcon },
   { href: "/collane", label: "Collane", icon: LibraryIcon },
-  { href: "/robotti", label: "Robotti&Robotte", icon: BotIcon },
-  { href: "/scrittore", label: "Rosario Di Leva", icon: FeatherIcon },
+  { href: "/social", label: "Social", icon: Share2Icon },
   { href: "/confronta", label: "Confronta", icon: FileDiffIcon },
 ] as const;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { BotIcon, FeatherIcon, RotateCcwIcon } from "lucide-react";
+import { RotateCcwIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import type { ActionResult } from "@/server/actions/result";
 import type { ReminderStatus } from "@/server/content-reminder";
 import type { ContentRubricDTO, ContentTodo } from "@/server/queries/content";
 
+import { ChannelSwitcher, channelIcon } from "./channel-switcher";
 import { ContentTabs } from "./content-tabs";
 import { dayLabel } from "./content-ui";
 import { type PieceDraft, PieceDialog } from "./piece-dialog";
@@ -94,8 +95,9 @@ function TodoView({ project, todo, rubrics, reminder }: Props) {
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-4 p-4 sm:p-6">
+      <ChannelSwitcher project={project} current="todo" />
       <PageHeader
-        icon={project.value === "scrittore" ? FeatherIcon : BotIcon}
+        icon={channelIcon(project.value)}
         title={project.label}
         description="Cosa c'è da fare sul calendario editoriale: dagli ultimi 60 giorni ai prossimi 7."
       />
@@ -164,7 +166,7 @@ function TodoView({ project, todo, rubrics, reminder }: Props) {
         </details>
       )}
 
-      <ReminderSettings status={reminder} moreHref="/connections#telegram" />
+      <ReminderSettings status={reminder} moreHref="/connections#telegram" channel={project} />
 
       <section className="text-xs text-muted-foreground" aria-label="Come funziona">
         <h2 className="mb-1 font-semibold text-foreground">Come funziona</h2>

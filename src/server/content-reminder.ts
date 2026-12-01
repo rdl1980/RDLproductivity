@@ -2,10 +2,10 @@ import "server-only";
 
 import { timingSafeEqual } from "node:crypto";
 
-import { CONTENT_TIME_ZONE, dayIn, PROJECTS } from "@/lib/content";
+import { CONTENT_TIME_ZONE, type ContentProject, dayIn, PROJECTS } from "@/lib/content";
 import { reminderDue, reminderItems, reminderMessage } from "@/lib/content-reminder";
 import { db } from "@/server/db";
-import { getAllContentTodo } from "@/server/queries/content";
+import { getAllContentTodo, getMutedReminders } from "@/server/queries/content";
 import { getTelegramConfig, sendTelegram } from "@/server/telegram";
 
 /** Day (Rome) of the last reminder sent, so hourly runs send it once. */
@@ -50,8 +50,10 @@ export async function runContentReminder(
     if (last?.value === today) return { status: "already-sent" };
     if (!reminderDue(now, today, last?.value ?? null)) return { status: "not-yet" };
   }
-  // One message per calendar with something to do.
-  const lists = (await getAllContentTodo(now, today))
+  // One message per channel with something to do, unless its reminder is off.
+  const [all, muted] = await Promise.all([getAllContentTodo(now, today), getMutedReminders()]);
+  const lists = all
+    .filter(({ project }) => !muted.includes(project))
     .map(({ project, todo }) => ({
       project: PROJECTS[project],
       items: reminderItems(todo.open, today),
@@ -85,18 +87,22 @@ export type ReminderStatus = {
   /** Whether the hourly scheduler has its secret, i.e. was set up. */
   scheduled: boolean;
   lastSent: string | null;
+  /** Channels whose reminder is off. */
+  muted: ContentProject[];
 };
 
 export async function getReminderStatus(): Promise<ReminderStatus> {
-  const [config, secret, last] = await Promise.all([
+  const [config, secret, last, muted] = await Promise.all([
     getTelegramConfig(),
     db.appSetting.findUnique({ where: { key: CRON_SECRET_KEY } }),
     db.appSetting.findUnique({ where: { key: REMINDER_SENT_KEY } }),
+    getMutedReminders(),
   ]);
   return {
     botName: config?.botName ?? null,
     connected: !!config,
     scheduled: !!secret?.value,
     lastSent: last?.value ?? null,
+    muted,
   };
 }

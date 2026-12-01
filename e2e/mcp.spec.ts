@@ -398,6 +398,13 @@ test("Claude keeps the Robotti e Robotte calendar through MCP", async ({ page, r
   expect(plan.length).toBeGreaterThan(10);
   const rubrics = (await call("rubriche_elenco", {})) as unknown as { valore: string }[];
   expect(rubrics.map((r) => r.valore)).toContain("il-trono");
+
+  // Every Social channel is a `progetto`; a new one starts without rubrics nor plan.
+  expect(await call("rubriche_elenco", { progetto: "ufficio-relazioni" })).toEqual([]);
+  expect(await call("piano_leggi", { progetto: "ufficio-relazioni" })).toEqual([]);
+  expect(
+    await call("calendario_slot_vuoti", { progetto: "squadra-corta-it", dal: monday, al: monday }),
+  ).toEqual([]);
 });
 
 test("Claude reads the sales by pen name through MCP", async ({ page, request }) => {

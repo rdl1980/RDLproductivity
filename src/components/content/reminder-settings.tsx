@@ -7,9 +7,12 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { ContentProjectConfig } from "@/lib/content";
 import { REMINDER_HOUR } from "@/lib/content-reminder";
+import { setChannelReminder } from "@/server/actions/content";
 import { connectTelegram, disconnectTelegram, sendTestReminder } from "@/server/actions/telegram";
 import type { ReminderStatus } from "@/server/content-reminder";
 
@@ -20,11 +23,14 @@ export function ReminderSettings({
   status,
   title = "Promemoria Telegram",
   moreHref,
+  channel,
 }: {
   status: ReminderStatus;
   title?: string;
   /** Where the bot's other settings are, when shown outside Integrazioni. */
   moreHref?: string;
+  /** The social channel shown: its reminder can be turned off. */
+  channel?: ContentProjectConfig;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -48,6 +54,22 @@ export function ReminderSettings({
       toast.success(
         result.data.items ? `Inviato: ${result.data.items} voci` : "Inviato: niente da fare",
       );
+    });
+  }
+
+  function toggleChannel(enabled: boolean) {
+    if (!channel) return;
+    start(async () => {
+      const result = await setChannelReminder({ project: channel.value, enabled }).catch(
+        () => null,
+      );
+      if (!result?.ok) return void toast.error(result?.error ?? NETWORK);
+      toast.success(
+        enabled
+          ? `Promemoria attivo per ${channel.label}`
+          : `Promemoria spento per ${channel.label}`,
+      );
+      router.refresh();
     });
   }
 
@@ -79,6 +101,17 @@ export function ReminderSettings({
               ? ` Ultimo invio: ${status.lastSent.split("-").reverse().join("/")}.`
               : ""}
           </p>
+          {channel && (
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={!status.muted.includes(channel.value)}
+                disabled={pending}
+                onCheckedChange={(checked) => toggleChannel(checked === true)}
+                data-testid="channel-reminder"
+              />
+              Includi {channel.label} nel promemoria
+            </label>
+          )}
           {!status.scheduled && (
             <p className="text-amber-700 dark:text-amber-400">
               L&apos;invio automatico non è ancora attivo sul database: chiedi a Claude di

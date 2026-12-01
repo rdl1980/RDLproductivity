@@ -52,7 +52,7 @@ async function sql(query: string, params: unknown[] = []) {
 }
 
 test("connects the Telegram bot and sends a test reminder", async ({ page }) => {
-  await page.goto("/robotti/da-fare");
+  await page.goto("/social/robotti/da-fare");
   const box = page.getByTestId("reminder-settings");
   const disconnect = box.getByRole("button", { name: "Scollega" });
   if (await disconnect.isVisible()) {
@@ -78,9 +78,31 @@ test("connects the Telegram bot and sends a test reminder", async ({ page }) => 
     expect(message.body.chat_id).toBe(String(CHAT));
     expect(message.body.parse_mode).toBe("HTML");
     expect(String(message.body.text)).toMatch(
-      /^(<b>(Robotti &amp; Robotte|Rosario Di Leva): \d+ da fare<\/b>|Contenuti: niente da fare)/,
+      /^(<b>[^<]+: \d+ da fare<\/b>|Contenuti: niente da fare)/,
     );
+    // The link opens the channel's to-do list under Social.
+    if (String(message.body.text).startsWith("<b>")) {
+      expect(String(message.body.text)).toMatch(/\/social\/[a-z-]+\/da-fare"/);
+    }
   }
+
+  // A channel's reminder can be turned off: its message is no longer sent.
+  const robotti = box.getByTestId("channel-reminder");
+  await expect(robotti).toBeChecked();
+  await robotti.click();
+  await expect(robotti).not.toBeChecked();
+  await expect(page.getByText("Promemoria spento per Robotti & Robotte")).toBeVisible();
+  calls.length = 0;
+  await box.getByRole("button", { name: "Invia ora una prova" }).click();
+  await expect
+    .poll(() => calls.filter((c) => c.method === "sendMessage").length)
+    .toBeGreaterThan(0);
+  for (const message of calls.filter((c) => c.method === "sendMessage")) {
+    expect(String(message.body.text)).not.toContain("Robotti &amp; Robotte");
+  }
+  await robotti.click();
+  await expect(robotti).toBeChecked();
+  await expect(page.getByText("Promemoria attivo per Robotti & Robotte")).toBeVisible();
 });
 
 test("the bot answers commands and turns messages into cards", async ({ page, request }) => {

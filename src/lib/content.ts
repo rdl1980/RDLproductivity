@@ -3,24 +3,42 @@ import { z } from "zod";
 import { addDays, daysBetween } from "./kdp-sales";
 
 /**
- * Editorial calendars (Robotti e Robotte, and Rosario Di Leva's writer
- * profile): pieces (schede) on a date and slot, one layer per platform. Pure
- * logic shared by the app, the actions and the MCP tools. Days are
- * "YYYY-MM-DD" strings; weeks run Monday to Sunday.
+ * Editorial calendars of the social channels (Social section): pieces
+ * (schede) on a date and slot, one layer per platform. Pure logic shared by
+ * the app, the actions and the MCP tools. Days are "YYYY-MM-DD" strings;
+ * weeks run Monday to Sunday.
  */
 
 export const CONTENT_TIME_ZONE = "Europe/Rome";
 
 // --- Vocabulary ------------------------------------------------------------------
 
-export const PLATFORMS = ["tiktok", "youtube", "instagram"] as const;
+/**
+ * Every platform a channel can publish on. The database only checks the
+ * format of the key, so a new platform needs an entry here (label and
+ * details schema) and nothing else.
+ */
+export const PLATFORMS = [
+  "tiktok",
+  "youtube",
+  "instagram",
+  "facebook",
+  "linkedin",
+  "threads",
+  "x",
+] as const;
 export type Platform = (typeof PLATFORMS)[number];
 export const PLATFORM_LABELS: Record<Platform, string> = {
   tiktok: "TikTok",
   youtube: "YouTube",
   instagram: "Instagram",
+  facebook: "Facebook",
+  linkedin: "LinkedIn",
+  threads: "Threads",
+  x: "X",
 };
 
+/** Publishing times; the database only checks the "HH:MM" format. */
 export const SLOTS = ["13:00", "18:00", "19:00"] as const;
 export type Slot = (typeof SLOTS)[number];
 export const SLOT_LABELS: Record<Slot, string> = {
@@ -29,11 +47,26 @@ export const SLOT_LABELS: Record<Slot, string> = {
   "19:00": "19:00 principale",
 };
 
-// --- Projects ------------------------------------------------------------------------
+// --- Channels ------------------------------------------------------------------------
 
-/** Each project is a calendar of its own: rubrics, plan, pieces, page. */
-export const CONTENT_PROJECTS = ["robotti", "scrittore"] as const;
+/**
+ * Each social channel is a calendar of its own: rubrics, plan, pieces, page.
+ * The key is stored on the rubrics and is part of the URL (`/social/<key>`);
+ * the database only checks its format, so a new channel needs an entry here
+ * and nothing else.
+ */
+export const CONTENT_PROJECTS = [
+  "robotti",
+  "scrittore",
+  "ufficio-relazioni",
+  "squadra-corta-it",
+  "squadra-corta-en",
+] as const;
 export type ContentProject = (typeof CONTENT_PROJECTS)[number];
+
+export const SOCIAL_PATH = "/social";
+/** Cookie with the channel last opened, so `/social` opens it again. */
+export const SOCIAL_CHANNEL_COOKIE = "social-channel";
 
 export type ContentProjectConfig = {
   value: ContentProject;
@@ -47,28 +80,57 @@ export type ContentProjectConfig = {
   cycles: boolean;
 };
 
+const channel = (
+  value: ContentProject,
+  config: Omit<ContentProjectConfig, "value" | "path">,
+): ContentProjectConfig => ({ value, path: `${SOCIAL_PATH}/${value}`, ...config });
+
+const YOUTUBE_CHANNEL =
+  "Calendario editoriale del canale YouTube: una scheda per contenuto. Claude crea e aggiorna le schede via MCP.";
+
 export const PROJECTS: Record<ContentProject, ContentProjectConfig> = {
-  robotti: {
-    value: "robotti",
+  robotti: channel("robotti", {
     label: "Robotti & Robotte",
-    path: "/robotti",
     description:
       "Calendario editoriale del canale: una scheda per contenuto, un layer per piattaforma. Claude crea e aggiorna le schede via MCP.",
     platforms: ["tiktok", "youtube", "instagram"],
     slots: ["13:00", "19:00"],
     cycles: true,
-  },
-  scrittore: {
-    value: "scrittore",
-    label: "Rosario Di Leva",
-    path: "/scrittore",
+  }),
+  scrittore: channel("scrittore", {
+    label: "Rosario Di Leva scrittore",
     description:
       "Calendario Instagram del profilo da scrittore: un contenuto al giorno, una rubrica per giorno. Claude crea e aggiorna le schede via MCP.",
     platforms: ["instagram"],
     slots: ["18:00"],
     cycles: false,
-  },
+  }),
+  "ufficio-relazioni": channel("ufficio-relazioni", {
+    label: "Ufficio Relazioni",
+    description: YOUTUBE_CHANNEL,
+    platforms: ["youtube"],
+    slots: ["13:00", "19:00"],
+    cycles: true,
+  }),
+  "squadra-corta-it": channel("squadra-corta-it", {
+    label: "Squadra Corta IT",
+    description: YOUTUBE_CHANNEL,
+    platforms: ["youtube"],
+    slots: ["13:00", "19:00"],
+    cycles: true,
+  }),
+  "squadra-corta-en": channel("squadra-corta-en", {
+    label: "Squadra Corta EN",
+    description: YOUTUBE_CHANNEL,
+    platforms: ["youtube"],
+    slots: ["13:00", "19:00"],
+    cycles: true,
+  }),
 };
+
+export function isContentProject(value: unknown): value is ContentProject {
+  return typeof value === "string" && (CONTENT_PROJECTS as readonly string[]).includes(value);
+}
 
 /** Every piece status, in workflow order. */
 export const PIECE_STATUSES = [
@@ -146,11 +208,17 @@ export const instagramDetailsSchema = z.object({
   caption: text(4000).optional(),
   imageCount: z.number().int().min(1).max(20).nullable().optional(),
 });
+/** Platforms without fields of their own: just the text to publish. */
+export const captionDetailsSchema = z.object({ caption: text(4000).optional() });
 export const DETAILS_SCHEMAS = {
   tiktok: tiktokDetailsSchema,
   youtube: youtubeDetailsSchema,
   instagram: instagramDetailsSchema,
-} as const;
+  facebook: captionDetailsSchema,
+  linkedin: captionDetailsSchema,
+  threads: captionDetailsSchema,
+  x: captionDetailsSchema,
+} as const satisfies Record<Platform, z.ZodObject>;
 
 export type TiktokDetails = z.infer<typeof tiktokDetailsSchema>;
 export type YoutubeDetails = z.infer<typeof youtubeDetailsSchema>;
@@ -260,6 +328,10 @@ export function defaultLayers(
 ): { platform: Platform; details: LayerDetails }[] {
   if (project === "scrittore") {
     return [{ platform: "instagram", details: { kind: WRITER_KINDS[rubric] ?? "Post" } }];
+  }
+  if (project !== "robotti") {
+    // A channel without rules of its own: one layer per platform, format chosen per piece.
+    return PROJECTS[project].platforms.map((platform) => ({ platform, details: {} }));
   }
   if (rubric === "compilation") return [{ platform: "youtube", details: { kind: "Video lungo" } }];
   if (rubric === "carosello") return [{ platform: "instagram", details: { kind: "Carosello" } }];
@@ -376,9 +448,13 @@ export const WRITER_DEFAULT_PLAN: PlanRow[] = [
   { weekday: 7, slot: "18:00", rubric: "dietro-le-quinte" },
 ];
 
+/** Plan of each channel until one is saved; new channels start empty. */
 export const DEFAULT_PLANS: Record<ContentProject, PlanRow[]> = {
   robotti: DEFAULT_PLAN,
   scrittore: WRITER_DEFAULT_PLAN,
+  "ufficio-relazioni": [],
+  "squadra-corta-it": [],
+  "squadra-corta-en": [],
 };
 
 export type PlannedSlot = { date: string; slot: Slot; rubric: string };

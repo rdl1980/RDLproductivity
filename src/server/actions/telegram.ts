@@ -37,7 +37,7 @@ const tokenSchema = z
   .regex(/^\d{5,}:[\w-]{30,}$/, "Token non valido: è del tipo 123456789:AAE…, da @BotFather.");
 
 const revalidate = () => {
-  revalidatePath("/robotti/da-fare");
+  revalidatePath("/social", "layout");
   revalidatePath("/connections");
 };
 

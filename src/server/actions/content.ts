@@ -23,6 +23,7 @@ import {
   PLATFORMS,
   planSchema,
   PROJECTS,
+  SOCIAL_PATH,
   SLOTS,
   type Slot,
   TODO_KINDS_WITH_ACTION,
@@ -39,9 +40,11 @@ import {
   getContentPiece,
   getContentPlan,
   getContentRubrics,
+  getMutedReminders,
   getTodoDone,
   pieceInclude,
   planKey,
+  REMINDER_MUTED_KEY,
   TODO_DONE_KEY,
   toPieceDTO,
 } from "@/server/queries/content";
@@ -162,7 +165,7 @@ type Tx = Prisma.TransactionClient;
 type LayerRow = Prisma.ContentLayerGetPayload<object>;
 
 function done() {
-  for (const project of CONTENT_PROJECTS) revalidatePath(PROJECTS[project].path, "layout");
+  revalidatePath(SOCIAL_PATH, "layout");
 }
 
 async function result(code: string): Promise<ActionResult<ContentPieceDTO>> {
@@ -674,6 +677,31 @@ export async function saveContentRubric(
   });
   done();
   return ok(await getContentRubrics(data.project));
+}
+
+const channelReminderSchema = z.object({
+  project: z.enum(CONTENT_PROJECTS),
+  enabled: z.boolean(),
+});
+
+/** Turns the 11:00 Telegram reminder of a channel on or off. */
+export async function setChannelReminder(
+  input: z.input<typeof channelReminderSchema>,
+): Promise<ActionResult<null>> {
+  if (!(await isAuthenticated())) return fail(UNAUTHORIZED);
+  const { data, error } = parse(channelReminderSchema, input);
+  if (!data) return fail(error);
+  const muted = new Set(await getMutedReminders());
+  if (data.enabled) muted.delete(data.project);
+  else muted.add(data.project);
+  const value = JSON.stringify(CONTENT_PROJECTS.filter((p) => muted.has(p)));
+  await db.appSetting.upsert({
+    where: { key: REMINDER_MUTED_KEY },
+    create: { key: REMINDER_MUTED_KEY, value },
+    update: { value },
+  });
+  done();
+  return ok(null);
 }
 
 /** Replaces the weekly plan that generates the empty slots. */
