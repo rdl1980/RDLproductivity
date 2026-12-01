@@ -13,15 +13,15 @@ test("the writer calendar runs beside Robotti: own rubrics, one 18:00 slot, Inst
   const monday = ownWeek(stamp);
   const title = `Parola ${stamp}`;
 
-  await page.goto("/robotti");
+  await page.goto("/social/robotti");
   await page
-    .getByRole("navigation", { name: "Principale" })
-    .getByRole("link", { name: "Rosario Di Leva" })
+    .getByRole("navigation", { name: "Canali social" })
+    .getByRole("link", { name: "Rosario Di Leva scrittore" })
     .click();
-  await expect(page).toHaveURL(/\/scrittore$/);
-  await expect(page.getByRole("heading", { name: "Rosario Di Leva" })).toBeVisible();
+  await expect(page).toHaveURL(/\/social\/scrittore$/);
+  await expect(page.getByRole("heading", { name: "Rosario Di Leva scrittore" })).toBeVisible();
 
-  await page.goto(`/scrittore?view=settimana&date=${monday}`);
+  await page.goto(`/social/scrittore?view=settimana&date=${monday}`);
   const week = page.getByTestId("content-week");
   // One slot a day, no platform toggles nor A/B/C/D cycle.
   await expect(week.getByRole("rowheader")).toHaveText(["18:00"]);
@@ -52,6 +52,6 @@ test("the writer calendar runs beside Robotti: own rubrics, one 18:00 slot, Inst
   });
 
   // Robotti does not see it.
-  await page.goto(`/robotti?view=settimana&date=${monday}`);
+  await page.goto(`/social/robotti?view=settimana&date=${monday}`);
   await expect(page.getByText(title)).toHaveCount(0);
 });

@@ -53,12 +53,15 @@ test("accessibility: no serious axe violations on the main pages", async ({ page
     "/kdp/pen-name",
     "/kdp/estensione",
     "/collane",
-    "/robotti",
-    "/robotti?view=mese",
-    "/robotti?view=elenco",
-    "/robotti/da-fare",
-    "/scrittore",
-    "/scrittore/da-fare",
+    "/social/robotti",
+    "/social/robotti?view=mese",
+    "/social/robotti?view=elenco",
+    "/social/robotti/da-fare",
+    "/social/scrittore",
+    "/social/scrittore/da-fare",
+    "/social/ufficio-relazioni",
+    "/social/squadra-corta-it/da-fare",
+    "/social/squadra-corta-en?view=mese",
     "/riepilogo",
   ]) {
     await page.goto(path);
@@ -105,7 +108,7 @@ test("main navigation: «Altro» groups the agenda views and works from the keyb
   // Keys pressed before hydration reach a plain button, not the menu.
   await page.waitForLoadState("networkidle");
   const nav = page.getByRole("navigation", { name: "Principale" });
-  for (const name of ["Board", "KDP", "Robotti&Robotte", "Rosario Di Leva", "Confronta"]) {
+  for (const name of ["Board", "KDP", "Collane", "Social", "Confronta"]) {
     await expect(nav.getByRole("link", { name })).toBeVisible();
   }
   const more = nav.getByRole("button", { name: "Altro" });

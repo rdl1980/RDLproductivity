@@ -46,12 +46,12 @@ describe("reminderMessage", () => {
     const text = reminderMessage(
       [item("2026-11-20", "Numeri <da> rilevare"), item("2026-12-01", "Slot vuoto & co")],
       "2026-12-01",
-      "https://example.com/robotti/da-fare",
+      "https://example.com/social/robotti/da-fare",
     );
     expect(text).toContain("2 da fare");
     expect(text).toContain("<b>Oggi</b>\n• Slot vuoto &amp; co");
     expect(text).toContain("<b>Arretrati</b>\n• 20/11 Numeri &lt;da&gt; rilevare");
-    expect(text).toContain('<a href="https://example.com/robotti/da-fare">');
+    expect(text).toContain('<a href="https://example.com/social/robotti/da-fare">');
   });
   it("stays under the Telegram limit", () => {
     const many = Array.from({ length: 500 }, (_, i) => item("2026-11-20", `Voce ${i} `.repeat(5)));

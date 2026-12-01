@@ -10,7 +10,9 @@ import {
   MANUAL_STATUSES,
   PIECE_STATUSES,
   type Platform,
+  PLATFORM_LABELS,
   PLATFORMS,
+  PROJECTS,
   SLOTS,
   VIDEO_FORMATS,
   voteTotals,
@@ -66,14 +68,17 @@ const dateTime = z.iso
   .datetime({ offset: true })
   .describe("Data e ora ISO 8601 con fuso, es. 2026-11-02T19:00:00+01:00");
 const code = z.string().min(1).max(60).describe("Codice della scheda, es. ep002");
-const platform = z.enum(PLATFORMS).describe("tiktok, youtube o instagram");
+const platform = z.enum(PLATFORMS).describe(PLATFORMS.join(", "));
+/** "robotti (Robotti & Robotte: TikTok/YouTube/Instagram, 13:00 e 19:00, ciclo A/B/C/D)", … */
+const channelHelp = CONTENT_PROJECTS.map((value) => {
+  const { label, platforms, slots, cycles } = PROJECTS[value];
+  const names = platforms.map((p) => PLATFORM_LABELS[p]).join("/");
+  return `${value} (${label}: ${names}, ${slots.join(" e ")}${cycles ? ", ciclo A/B/C/D" : ""})`;
+}).join("; ");
 const progetto = z
   .enum(CONTENT_PROJECTS)
   .default("robotti")
-  .describe(
-    "Calendario: robotti (Robotti e Robotte, TikTok/YouTube/Instagram, 13:00 e 19:00) o " +
-      "scrittore (profilo Instagram da scrittore di Rosario Di Leva, 18:00)",
-  );
+  .describe(`Canale social (calendario): ${channelHelp}`);
 
 // --- Input (Italian) → actions ----------------------------------------------------------
 
@@ -133,7 +138,10 @@ const layerSchema = z
     voti: z.record(z.string(), z.number().int().min(0)).optional(),
     note_piattaforma: z.string().nullable().optional(),
     // Platform fields.
-    didascalia: z.string().optional().describe("TikTok e Instagram, hashtag compresi"),
+    didascalia: z
+      .string()
+      .optional()
+      .describe("Tutte le piattaforme tranne YouTube, hashtag compresi"),
     copertina_istante: z.number().min(0).nullable().optional().describe("TikTok, secondi"),
     tipo: z
       .string()
@@ -230,11 +238,13 @@ function layerOut(layer: ContentLayerDTO, allMetrics: boolean) {
             contenuto_sintetico_dichiarato: d.syntheticDeclared ?? false,
             non_per_bambini: d.notForKids ?? true,
           }
-        : {
-            tipo: d.kind ?? null,
-            didascalia: d.caption ?? null,
-            numero_immagini: d.imageCount ?? null,
-          };
+        : layer.platform === "instagram"
+          ? {
+              tipo: d.kind ?? null,
+              didascalia: d.caption ?? null,
+              numero_immagini: d.imageCount ?? null,
+            }
+          : { didascalia: d.caption ?? null };
   const last = layer.metrics.at(-1);
   return {
     attivo: layer.active,
@@ -410,10 +420,11 @@ export function registerContentTools(define: Define) {
         "Creates the piece with this code, or updates it (idempotent, partial: fields not " +
         "passed stay as they are). Creating needs titolo, rubrica, data_uscita and fascia; the " +
         "rubric decides the calendar (see rubriche_elenco) and the fascia must be one of that " +
-        "calendar (robotti 13:00/19:00, scrittore 18:00). Robotti default layers follow the " +
+        "calendar (see progetto in rubriche_elenco). Robotti default layers follow the " +
         "rubric and slot (19:00 TikTok+YouTube Short+Instagram Reel, 13:00 TikTok+YouTube " +
         "Short, compilation YouTube long video, carosello Instagram carousel); scrittore pieces " +
-        "get one Instagram layer whose tipo follows the rubric. `layers` updates or activates " +
+        "get one Instagram layer whose tipo follows the rubric; the other channels get one " +
+        "layer per platform of the channel. `layers` updates or activates " +
         "single platforms. Fields may also be nested in `campi`. Returns the saved piece.",
       inputSchema: z
         .object({

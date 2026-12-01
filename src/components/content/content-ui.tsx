@@ -18,6 +18,10 @@ export const PLATFORM_SHORT: Record<Platform, string> = {
   tiktok: "TT",
   youtube: "YT",
   instagram: "IG",
+  facebook: "FB",
+  linkedin: "IN",
+  threads: "TH",
+  x: "X",
 };
 
 /** Layer status colors: neutral → blue → amber → green, red for a problem. */

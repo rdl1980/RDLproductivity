@@ -22,6 +22,7 @@ import {
   todoItems,
   todoKey,
   type VideoFormat,
+  isContentProject,
 } from "@/lib/content";
 import { addDays } from "@/lib/kdp-sales";
 import type { Prisma } from "@/generated/prisma/client";
@@ -30,6 +31,8 @@ import { db } from "@/server/db";
 /** Where each project's weekly plan is saved (Robotti keeps its original key). */
 export const planKey = (project: ContentProject) =>
   project === "robotti" ? "content.plan" : `content.plan.${project}`;
+/** Channels whose 11:00 Telegram reminder is off: a JSON array of keys. */
+export const REMINDER_MUTED_KEY = "content.reminder.muted";
 /** To-do items marked done that leave the piece unchanged: `[{ key, at }]`. */
 export const TODO_DONE_KEY = "content.todo.done";
 
@@ -346,6 +349,17 @@ export async function getContentTodo(
       return at ? [{ ...item, doneAt: at }] : [];
     }),
   };
+}
+
+/** Channels whose Telegram reminder is off. */
+export async function getMutedReminders(): Promise<ContentProject[]> {
+  const setting = await db.appSetting.findUnique({ where: { key: REMINDER_MUTED_KEY } });
+  try {
+    const list: unknown = JSON.parse(setting?.value ?? "[]");
+    return Array.isArray(list) ? list.filter(isContentProject) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Open to-do items of every project, each with its project (Telegram reminder and bot). */

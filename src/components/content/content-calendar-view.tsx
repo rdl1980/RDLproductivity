@@ -12,15 +12,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import {
-  BotIcon,
-  ChevronLeftIcon,
-  FeatherIcon,
-  ChevronRightIcon,
-  PaletteIcon,
-  PlusIcon,
-  RepeatIcon,
-} from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, PaletteIcon, PlusIcon, RepeatIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -52,6 +44,7 @@ import { addContentPiece, moveContentPiece } from "@/server/actions/content";
 import type { ActionResult } from "@/server/actions/result";
 import type { ContentPieceDTO, ContentRubricDTO } from "@/server/queries/content";
 
+import { ChannelSwitcher, channelIcon } from "./channel-switcher";
 import { ContentTabs } from "./content-tabs";
 import { dayLabel, LayerBadge, pieceVisible, StatusText, visibleLayers } from "./content-ui";
 import { type PieceDraft, PieceDialog } from "./piece-dialog";
@@ -200,8 +193,9 @@ function CalendarView(props: Props) {
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
+      <ChannelSwitcher project={project} current="calendar" />
       <PageHeader
-        icon={project.value === "scrittore" ? FeatherIcon : BotIcon}
+        icon={channelIcon(project.value)}
         title={project.label}
         description={project.description}
         actions={
@@ -216,6 +210,7 @@ function CalendarView(props: Props) {
             </Button>
             <Button
               size="sm"
+              disabled={rubrics.length === 0}
               onClick={() =>
                 setDraft({
                   date: today,
@@ -232,6 +227,24 @@ function CalendarView(props: Props) {
       />
 
       <ContentTabs project={project} current="calendar" todoCount={todoCount} />
+
+      {rubrics.length === 0 && (
+        <section
+          aria-label="Primi passi"
+          className="flex flex-col items-start gap-2 rounded-xl border border-dashed p-4 text-sm"
+          data-testid="no-rubrics"
+        >
+          <p className="font-medium">{project.label} non ha ancora rubriche.</p>
+          <p className="text-muted-foreground">
+            Crea le rubriche del canale, poi imposta il Piano settimanale: il calendario mostrerà
+            gli slot da riempire e potrai aggiungere le schede.
+          </p>
+          <Button size="sm" onClick={() => setRubricsOpen(true)}>
+            <PaletteIcon />
+            Crea la prima rubrica
+          </Button>
+        </section>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav aria-label="Vista" className="inline-flex rounded-lg bg-muted p-[3px] text-sm">
