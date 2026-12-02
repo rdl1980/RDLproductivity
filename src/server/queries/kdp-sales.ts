@@ -4,6 +4,7 @@ import { accountLabel, type KdpAccount } from "@/lib/kdp";
 import { mainTitle } from "@/lib/kdp-books";
 import {
   filterRecords,
+  negativeMovements,
   NO_PEN_NAME,
   parseTitleKey,
   previousPeriod,
@@ -207,8 +208,21 @@ export async function getSalesData(): Promise<SalesData> {
 }
 
 /** Plain-text summary for Claude: totals per book and month over a period. */
-export async function getSalesSummary(from: string, to: string, account?: KdpAccount) {
-  const { records, books, ads } = await getSalesData();
+/**
+ * Totals for the MCP tool. With `negativeOnly` only the returns count, as
+ * positive amounts lost (`negativeMovements`), each one listed in `movements`;
+ * Ads are left out then.
+ */
+export async function getSalesSummary(
+  from: string,
+  to: string,
+  account?: KdpAccount,
+  negativeOnly = false,
+) {
+  const data = await getSalesData();
+  const { books } = data;
+  const records = negativeOnly ? negativeMovements(data.records) : data.records;
+  const ads = negativeOnly ? [] : data.ads;
   const inRange = records.filter((r) => r.d >= from && r.d <= to && (!account || r.a === account));
   const adsInRange = ads.filter((r) => r.d >= from && r.d <= to && (!account || r.a === account));
   const spendByBook = new Map<string, number>();
@@ -240,6 +254,24 @@ export async function getSalesSummary(from: string, to: string, account?: KdpAcc
   return {
     period: { from, to, account: account ? accountLabel(account) : "tutti" },
     currency: "EUR (stime KDP; spesa Ads convertita con i tassi impostati)",
+    ...(negativeOnly
+      ? {
+          note:
+            "Solo movimenti negativi (resi): copie rese, pagine KENP stornate e royalty perse, " +
+            "in positivo.",
+          movements: inRange
+            .toSorted((a, b) => b.d.localeCompare(a.d))
+            .slice(0, 500)
+            .map((r) => ({
+              date: r.d,
+              marketplace: r.m,
+              book: titles.get(r.book)?.title ?? r.book,
+              unitsReturned: r.eu + r.pu + r.hu,
+              kenpReversed: r.k,
+              royaltyLost: round(r.re + r.rp + r.rh + r.rk),
+            })),
+        }
+      : {}),
     totals: {
       ...[...perMonth.values()].reduce(
         (t, m) => ({

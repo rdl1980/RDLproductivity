@@ -308,6 +308,94 @@ export function previousPeriod(from: string, to: string): { from: string; to: st
   return { from: addDays(from, -length), to: addDays(from, -1) };
 }
 
+// --- Periods ------------------------------------------------------------------------
+
+/** Periods of the sales pages, in the order of the picker. */
+export const SALES_PERIODS = [
+  { value: "today", label: "Oggi" },
+  { value: "mtd", label: "Mese corrente" },
+  { value: "30d", label: "Ultimi 30 giorni" },
+  { value: "90d", label: "Ultimi 90 giorni" },
+  { value: "12m", label: "Ultimi 12 mesi" },
+  { value: "ytd", label: "Anno in corso" },
+  { value: "all", label: "Tutto lo storico" },
+  { value: "custom", label: "Personalizzato" },
+] as const;
+export type SalesPeriod = (typeof SALES_PERIODS)[number]["value"];
+export const SALES_PERIOD_VALUES = SALES_PERIODS.map((p) => p.value);
+
+/**
+ * Days of a period. `today` is the owner's calendar day (Europe/Rome), `first`
+ * the first day with sales; a custom range is put in order.
+ */
+export function periodRange(
+  state: { period: SalesPeriod; from: string; to: string },
+  today: string,
+  first: string,
+): { from: string; to: string } {
+  switch (state.period) {
+    case "today":
+      return { from: today, to: today };
+    case "mtd":
+      return { from: `${today.slice(0, 7)}-01`, to: today };
+    case "30d":
+      return { from: addDays(today, -29), to: today };
+    case "90d":
+      return { from: addDays(today, -89), to: today };
+    case "12m":
+      return { from: addDays(today, -364), to: today };
+    case "ytd":
+      return { from: `${today.slice(0, 4)}-01-01`, to: today };
+    case "all":
+      return { from: first, to: today };
+    case "custom":
+      return state.from <= state.to
+        ? { from: state.from, to: state.to }
+        : { from: state.to, to: state.from };
+  }
+}
+
+/**
+ * The period the deltas compare with: the same days of the previous month for
+ * the month to date, otherwise the equally long period just before (yesterday
+ * for today).
+ */
+export function comparisonRange(
+  period: SalesPeriod,
+  range: { from: string; to: string },
+  today: string,
+): { from: string; to: string } {
+  return period === "mtd" ? previousMonthToDate(today) : previousPeriod(range.from, range.to);
+}
+
+// --- Negative movements (returns) ---------------------------------------------------
+
+const AMOUNTS = ["eu", "pu", "hu", "k", "re", "rp", "rh", "rk"] as const;
+
+/** True when the row holds a return: some units, pages or royalty below zero. */
+export function isNegativeMovement(r: SaleRecord): boolean {
+  return AMOUNTS.some((field) => r[field] < 0);
+}
+
+/**
+ * Only the negative movements, as positive amounts: each row keeps the units,
+ * pages and royalty that went below zero (copies returned, pages taken back,
+ * royalty lost) and drops what was sold, so totals, charts and tables read
+ * "how much was lost". KDP nets a return into the day it happens, so a row
+ * mixing a sale of one format with a return of another keeps the return only.
+ * Rows without anything negative are dropped.
+ */
+export function negativeMovements(records: SaleRecord[]): SaleRecord[] {
+  const out: SaleRecord[] = [];
+  for (const r of records) {
+    if (!isNegativeMovement(r)) continue;
+    const lost = { ...r };
+    for (const field of AMOUNTS) lost[field] = r[field] < 0 ? -r[field] : 0;
+    out.push(lost);
+  }
+  return out;
+}
+
 export const GRANULARITIES = [
   { value: "day", label: "Giorno" },
   { value: "week", label: "Settimana" },

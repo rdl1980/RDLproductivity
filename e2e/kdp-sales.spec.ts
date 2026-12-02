@@ -203,3 +203,84 @@ test("Vendite opens on Rosario, Ilaria and NonnoPeppe", async ({ page }) => {
   await expect(page).toHaveURL(/account=all/);
   await expect(account).toHaveText("Tutti gli account");
 });
+
+test("KDP sales: Oggi and the returns-only filter", async ({ page }) => {
+  const stamp = Date.now();
+  const title = `Resi Test ${stamp}`;
+  const ebook = asin("R1", stamp);
+  const paper = asin("R2", stamp);
+  await importBooks(page, "Rosario", [
+    {
+      kdpId: `R${stamp}`,
+      title: `${title}: Un libro con un reso`,
+      series: null,
+      formats: [
+        { format: "ebook", status: "Online", asin: ebook, price: "€4,99 EUR" },
+        { format: "paperback", status: "Online", asin: paper, price: "€12,99 EUR" },
+      ],
+    },
+  ]);
+
+  const key = `DIGITAL=${ebook}:PRINT=${paper}::`;
+  const yesterday = addDays(today, -1);
+  // Today: two eBooks sold on .it, one returned on .de. Yesterday: a paperback returned.
+  const rows = [
+    [today, "Amazon.it", key, 2, 0, 0, 0, 5, 5, 0, 0, 0],
+    [today, "Amazon.de", key, -1, 0, 0, 0, -2.5, -2.5, 0, 0, 0],
+    [yesterday, "Amazon.it", key, 0, -1, 0, 0, -3, 0, -3, 0, 0],
+  ];
+  const fragment = await encodeSalesHash({
+    v: 1,
+    kind: "sales",
+    currency: "EUR",
+    from: addDays(today, -7),
+    to: today,
+    rows,
+  });
+  await page.goto(`/kdp/vendite/importa#${fragment}`);
+  await page.getByRole("radio", { name: "Rosario" }).check();
+  await page.getByRole("button", { name: "Importa" }).click();
+  await expect(page).toHaveURL(/\/kdp\/vendite$/);
+
+  await page.getByRole("combobox", { name: "Libro" }).click();
+  await page.getByRole("option", { name: title }).click();
+  await expect(page).toHaveURL(/book=/);
+  await expect(page.getByTestId("sales-hero")).toHaveText(/^[-−]0,50\s€$/);
+
+  // Returns only: the amounts lost, as positive numbers, kept in the URL.
+  await page.getByRole("checkbox", { name: "Solo resi (movimenti negativi)" }).click();
+  await expect(page).toHaveURL(/neg=1/);
+  await expect(page.getByTestId("sales-hero")).toHaveText("5,50 €");
+  const kpis = page.getByTestId("sales-kpis");
+  await expect(kpis.getByTestId("stat-tile").filter({ hasText: "Copie rese" })).toContainText("2");
+  await expect(kpis.getByTestId("forecast-tile")).toHaveCount(0);
+  const movements = page.getByTestId("negative-movements");
+  await expect(movements.locator("tbody tr")).toHaveCount(2);
+  await expect(movements).toContainText("de");
+  await expect(movements).toContainText("2,50 €");
+  await expect(movements).toContainText("3,00 €");
+  await page.reload();
+  await expect(page.getByTestId("sales-hero")).toHaveText("5,50 €");
+  await expect(
+    page.getByRole("checkbox", { name: "Solo resi (movimenti negativi)" }),
+  ).toBeChecked();
+
+  // "Oggi" is the first period; today compares with yesterday.
+  await page.getByRole("combobox", { name: "Periodo" }).click();
+  await expect(page.getByRole("option").first()).toHaveText("Oggi");
+  await page.getByRole("option", { name: "Oggi" }).click();
+  await expect(page).toHaveURL(/period=today/);
+  await expect(page.getByTestId("sales-hero")).toHaveText("2,50 €");
+  await expect(movements.locator("tbody tr")).toHaveCount(1);
+  await expect(kpis).toContainText("vs ieri (3,00 €)");
+  await expect(page.getByTestId("sales-freshness")).toContainText("qualche ora di ritardo");
+
+  // Back to all movements: today's net sales.
+  await page.getByRole("checkbox", { name: "Solo resi (movimenti negativi)" }).click();
+  await expect(page).not.toHaveURL(/neg=1/);
+  await expect(page.getByTestId("sales-hero")).toHaveText("2,50 €");
+  await expect(kpis.getByTestId("stat-tile").filter({ hasText: "Copie vendute" })).toContainText(
+    "1",
+  );
+  await expect(page.getByTestId("negative-movements")).toHaveCount(0);
+});

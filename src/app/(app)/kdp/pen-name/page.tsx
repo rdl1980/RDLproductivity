@@ -2,7 +2,13 @@ import type { Metadata } from "next";
 
 import { PenNameView, type PenState } from "@/components/sales/pen-name-view";
 import { KDP_ACCOUNT_VALUES, type KdpAccount, todayIn } from "@/lib/kdp";
-import { addDays, GRANULARITIES, SALE_SOURCES, type SaleSource } from "@/lib/kdp-sales";
+import {
+  addDays,
+  GRANULARITIES,
+  SALE_SOURCES,
+  SALES_PERIOD_VALUES,
+  type SaleSource,
+} from "@/lib/kdp-sales";
 import { getSalesData, penBooks } from "@/server/queries/kdp-sales";
 import { requireSession } from "@/server/session";
 
@@ -11,7 +17,6 @@ export const metadata: Metadata = { title: "Pen name KDP · RDL Productivity" };
 /** The app is single-user: "today" is the owner's. */
 const TIME_ZONE = process.env.DEFAULT_TIME_ZONE ?? "Europe/Rome";
 
-const PERIODS = ["mtd", "30d", "90d", "12m", "ytd", "all", "custom"] as const;
 const METRICS = ["royalty", "units", "kenp"] as const;
 const isDay = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -28,7 +33,7 @@ export default async function PenNamePage({ searchParams }: PageProps<"/kdp/pen-
     (SALE_SOURCES as readonly string[]).includes(s),
   );
   const initial: PenState = {
-    period: pick(params.period, PERIODS, "90d"),
+    period: pick(params.period, SALES_PERIOD_VALUES, "90d"),
     from: isDay(params.from) ? params.from : addDays(today, -89),
     to: isDay(params.to) ? params.to : today,
     account: pick<KdpAccount | "all">(params.account, [...KDP_ACCOUNT_VALUES, "all"], "all"),

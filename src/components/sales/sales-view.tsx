@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -55,6 +56,7 @@ import {
   autoGranularity,
   bucketLabel,
   change,
+  comparisonRange,
   coveredDays,
   daysBetween,
   emptySums,
@@ -68,10 +70,12 @@ import {
   groupSums,
   launchCurve,
   marketplaceLabel,
+  negativeMovements,
   nextBucket,
-  previousMonthToDate,
-  previousPeriod,
+  periodRange,
   SALE_SOURCES,
+  SALES_PERIODS,
+  type SalesPeriod,
   type SaleBook,
   type SaleRecord,
   type SaleSource,
@@ -163,16 +167,9 @@ function SortHeader({
   );
 }
 
-export const PERIODS = [
-  { value: "mtd", label: "Mese corrente" },
-  { value: "30d", label: "Ultimi 30 giorni" },
-  { value: "90d", label: "Ultimi 90 giorni" },
-  { value: "12m", label: "Ultimi 12 mesi" },
-  { value: "ytd", label: "Anno in corso" },
-  { value: "all", label: "Tutto lo storico" },
-  { value: "custom", label: "Personalizzato" },
-] as const;
-export type Period = (typeof PERIODS)[number]["value"];
+export const PERIODS = SALES_PERIODS;
+export type Period = SalesPeriod;
+export { periodRange };
 
 export const METRICS = [
   { value: "royalty", label: "Royalty" },
@@ -191,6 +188,8 @@ export type SalesState = {
   book: string | null;
   granularity: Granularity | "auto";
   metric: Metric;
+  /** Only the negative movements (returns), as amounts lost. */
+  negative: boolean;
 };
 
 type Props = {
@@ -208,31 +207,6 @@ type Props = {
   origin: string;
 };
 
-export function periodRange(
-  state: Pick<SalesState, "period" | "from" | "to">,
-  today: string,
-  first: string,
-): { from: string; to: string } {
-  switch (state.period) {
-    case "mtd":
-      return { from: `${today.slice(0, 7)}-01`, to: today };
-    case "30d":
-      return { from: addDays(today, -29), to: today };
-    case "90d":
-      return { from: addDays(today, -89), to: today };
-    case "12m":
-      return { from: addDays(today, -364), to: today };
-    case "ytd":
-      return { from: `${today.slice(0, 4)}-01-01`, to: today };
-    case "all":
-      return { from: first, to: today };
-    case "custom":
-      return state.from <= state.to
-        ? { from: state.from, to: state.to }
-        : { from: state.to, to: state.from };
-  }
-}
-
 /** Filters live in the URL (replaceState): reload and share keep the view. */
 function writeUrl(state: SalesState) {
   const params = new URLSearchParams();
@@ -247,6 +221,7 @@ function writeUrl(state: SalesState) {
   if (state.book) params.set("book", state.book);
   if (state.granularity !== "auto") params.set("gran", state.granularity);
   if (state.metric !== "royalty") params.set("metric", state.metric);
+  if (state.negative) params.set("neg", "1");
   const query = params.toString();
   window.history.replaceState(null, "", query ? `?${query}` : window.location.pathname);
 }
@@ -294,23 +269,36 @@ export function SalesView({
   const marketsAll = useMemo(() => [...new Set(records.map((r) => r.m))].sort(), [records]);
 
   const base = { account: state.account, markets: new Set(state.markets), book: state.book };
+  // "Solo resi": every total, chart and table reads the amounts lost instead of the sales.
+  const negative = state.negative;
+  const shown = useMemo(
+    () => (negative ? negativeMovements(records) : records),
+    [records, negative],
+  );
   const current = useMemo(
-    () => filterRecords(records, { ...base, ...range }),
+    () => filterRecords(shown, { ...base, ...range }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `base` is rebuilt from these fields
-    [records, range.from, range.to, state.account, state.markets, state.book],
+    [shown, range.from, range.to, state.account, state.markets, state.book],
   );
-  // Month to date compares with the same days of the previous month.
-  const prevRange =
-    state.period === "mtd" ? previousMonthToDate(today) : previousPeriod(range.from, range.to);
+  // Month to date compares with the same days of the previous month, today with yesterday.
+  const prevRange = comparisonRange(state.period, range, today);
   const previous = useMemo(
-    () => filterRecords(records, { ...base, ...prevRange }),
+    () => filterRecords(shown, { ...base, ...prevRange }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
-    [records, prevRange.from, prevRange.to, state.account, state.markets, state.book],
+    [shown, prevRange.from, prevRange.to, state.account, state.markets, state.book],
   );
+  const oneDay = range.from === range.to;
+  const compareLabel = state.period === "today" ? "vs ieri" : "vs periodo precedente";
   const totals = sumRecords(current, sources);
   const prevTotals = sumRecords(previous, sources);
   // Daily average over the days the reports cover, not the ones KDP has yet to send.
   const days = coveredDays(records, state.account, range.from, range.to);
+  // Last day KDP has reported for the account scope: today's report comes hours late.
+  const lastDataDay = useMemo(() => {
+    let last = "";
+    for (const r of records) if (inAccountScope(state.account, r.a) && r.d > last) last = r.d;
+    return last || null;
+  }, [records, state.account]);
   // Marketplace where each book sold most: the Amazon site to look an ASIN up on.
   const topMarket = useMemo(() => {
     const units = new Map<string, Map<string, number>>();
@@ -392,7 +380,8 @@ export function SalesView({
   const adsPrevious = ads.filter((r) => adFilter(r, prevRange.from, prevRange.to));
   const adTotals = sumAds(adsCurrent);
   const adPrevTotals = sumAds(adsPrevious);
-  const hasAds = ads.length > 0;
+  // Ads are spending, not a sale or a return: they stay out of the returns view.
+  const hasAds = ads.length > 0 && !negative;
   const series = timeSeries(current, range.from, range.to, granularity, sources);
 
   if (records.length === 0) {
@@ -531,7 +520,7 @@ export function SalesView({
   const heatStart = addDays(heatEnd, -(26 * 7 - 1));
   const daily = new Map(
     timeSeries(
-      filterRecords(records, { ...base, from: heatStart, to: heatEnd }),
+      filterRecords(shown, { ...base, from: heatStart, to: heatEnd }),
       heatStart,
       heatEnd,
       "day",
@@ -591,6 +580,21 @@ export function SalesView({
         },
       ]
     : books;
+  // Returns view: each movement with something in the selected formats, latest first.
+  const hasAmount = (r: SaleRecord) => {
+    const s = sumRecords([r], sources);
+    return s.units !== 0 || s.kenp !== 0 || s.royalty !== 0;
+  };
+  const movements = negative
+    ? current
+        .filter(hasAmount)
+        .sort(
+          (a, b) =>
+            b.d.localeCompare(a.d) || b.re + b.rp + b.rh + b.rk - (a.re + a.rp + a.rh + a.rk),
+        )
+    : [];
+  const prevMovements = negative ? previous.filter(hasAmount).length : 0;
+  const MOVEMENTS_SHOWN = 200;
   const avgPerUnit = totals.units
     ? (totals.royalty - totals.bySource.kenp.royalty) / totals.units
     : 0;
@@ -644,68 +648,167 @@ export function SalesView({
         data-testid="sales-kpis"
       >
         <div className="flex flex-col gap-1 rounded-xl border p-4 lg:col-span-3 xl:col-span-2">
-          <span className="text-sm text-muted-foreground">Royalty nel periodo</span>
+          <span className="text-sm text-muted-foreground">
+            {negative ? "Royalty perse per resi" : "Royalty nel periodo"}
+          </span>
           <span className="text-5xl font-semibold tracking-tight" data-testid="sales-hero">
             {formatEuro(totals.royalty)}
           </span>
-          <span className="text-sm text-muted-foreground" data-testid="sales-daily-average">
-            {days ? (
-              <>
-                Media giornaliera{" "}
-                <span className="font-medium text-foreground tabular-nums">
-                  {formatEuro(totals.royalty / days)}
-                </span>{" "}
-                su {formatInt(days)} {days === 1 ? "giorno" : "giorni"}
-              </>
-            ) : (
-              "Media giornaliera –"
-            )}
-          </span>
+          {oneDay ? (
+            // One day: an average says nothing, whether KDP has reported it does.
+            <span className="text-sm text-muted-foreground" data-testid="sales-freshness">
+              {lastDataDay !== null && lastDataDay >= range.to
+                ? "Dati parziali: KDP aggiorna i report con qualche ora di ritardo."
+                : `KDP non ha ancora dati per questo giorno${
+                    lastDataDay ? ` (ultimi dati: ${dayMonthLabel(lastDataDay)})` : ""
+                  }: i report arrivano con qualche ora di ritardo.`}
+            </span>
+          ) : (
+            <span className="text-sm text-muted-foreground" data-testid="sales-daily-average">
+              {days ? (
+                <>
+                  Media giornaliera{" "}
+                  <span className="font-medium text-foreground tabular-nums">
+                    {formatEuro(totals.royalty / days)}
+                  </span>{" "}
+                  su {formatInt(days)} {days === 1 ? "giorno" : "giorni"}
+                </>
+              ) : (
+                "Media giornaliera –"
+              )}
+            </span>
+          )}
           <Delta
             value={change(totals.royalty, prevTotals.royalty)}
             previous={formatEuro(prevTotals.royalty)}
+            label={compareLabel}
+            invert={negative}
           />
         </div>
         <Tile
-          label="Copie vendute"
+          label={negative ? "Copie rese" : "Copie vendute"}
           value={formatInt(totals.units)}
           delta={change(totals.units, prevTotals.units)}
           previous={formatInt(prevTotals.units)}
+          compareTo={compareLabel}
+          invert={negative}
         />
         <Tile
-          label="Pagine KENP lette"
+          label={negative ? "Pagine KENP stornate" : "Pagine KENP lette"}
           value={formatInt(totals.kenp)}
           delta={change(totals.kenp, prevTotals.kenp)}
           previous={formatInt(prevTotals.kenp)}
+          compareTo={compareLabel}
+          invert={negative}
         />
-        <Tile
-          label="Royalty media per copia"
-          value={totals.units ? formatEuro(avgPerUnit) : "–"}
-          delta={totals.units && prevTotals.units ? change(avgPerUnit, prevAvgPerUnit) : null}
-          previous={prevTotals.units ? formatEuro(prevAvgPerUnit) : "–"}
-        />
-        <div className="flex flex-col gap-1 rounded-xl border p-4" data-testid="forecast-tile">
-          <span className="text-sm text-muted-foreground">Previsione del mese</span>
-          <span className="text-3xl font-semibold tabular-nums">
-            {formatEuro(forecast.forecast)}
-          </span>
-          {lastMonth ? (
-            <Delta
-              value={change(forecast.forecast, lastMonth.royalty)}
-              previous={formatEuro(lastMonth.royalty)}
-              label="vs mese scorso"
-            />
-          ) : null}
-          <span className="text-xs text-muted-foreground">{forecastNote}</span>
-        </div>
-        <GoalTile
-          goals={goals}
-          account={state.account}
-          monthToDate={monthToDate}
-          forecast={forecastByAccount}
-          today={today}
-        />
+        {negative ? (
+          <Tile
+            label="Movimenti negativi"
+            value={formatInt(movements.length)}
+            delta={change(movements.length, prevMovements)}
+            previous={formatInt(prevMovements)}
+            compareTo={compareLabel}
+            invert
+          />
+        ) : (
+          <Tile
+            label="Royalty media per copia"
+            value={totals.units ? formatEuro(avgPerUnit) : "–"}
+            delta={totals.units && prevTotals.units ? change(avgPerUnit, prevAvgPerUnit) : null}
+            previous={prevTotals.units ? formatEuro(prevAvgPerUnit) : "–"}
+            compareTo={compareLabel}
+          />
+        )}
+        {!negative && (
+          <div className="flex flex-col gap-1 rounded-xl border p-4" data-testid="forecast-tile">
+            <span className="text-sm text-muted-foreground">Previsione del mese</span>
+            <span className="text-3xl font-semibold tabular-nums">
+              {formatEuro(forecast.forecast)}
+            </span>
+            {lastMonth ? (
+              <Delta
+                value={change(forecast.forecast, lastMonth.royalty)}
+                previous={formatEuro(lastMonth.royalty)}
+                label="vs mese scorso"
+              />
+            ) : null}
+            <span className="text-xs text-muted-foreground">{forecastNote}</span>
+          </div>
+        )}
+        {!negative && (
+          <GoalTile
+            goals={goals}
+            account={state.account}
+            monthToDate={monthToDate}
+            forecast={forecastByAccount}
+            today={today}
+          />
+        )}
       </section>
+
+      {negative && (
+        <section
+          className="flex flex-col gap-3 rounded-xl border p-4"
+          aria-label="Movimenti negativi"
+          data-testid="negative-movements"
+        >
+          <div className="flex flex-col gap-0.5">
+            <h2 className="font-semibold">Movimenti negativi</h2>
+            <p className="text-xs text-muted-foreground">
+              Resi e storni come li registra KDP, nel giorno in cui avvengono: copie rese, pagine
+              KENP stornate e royalty perse per libro e mercato. Tutta la pagina mostra solo questi
+              importi, in positivo.
+            </p>
+          </div>
+          {movements.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Nessun reso nel periodo.</p>
+          ) : (
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full min-w-[40rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b text-xs text-muted-foreground">
+                    <th className="py-2 pr-3 font-medium">Giorno</th>
+                    <th className="py-2 pr-3 font-medium">Libro</th>
+                    <th className="py-2 pr-3 font-medium">Mercato</th>
+                    <th className="py-2 pr-3 text-right font-medium">Copie rese</th>
+                    <th className="py-2 pr-3 text-right font-medium">KENP</th>
+                    <th className="py-2 text-right font-medium">Royalty perse</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {movements.slice(0, MOVEMENTS_SHOWN).map((r) => {
+                    const s = sumRecords([r], sources);
+                    return (
+                      <tr key={`${r.d}-${r.m}-${r.book}`} className="border-b last:border-0">
+                        <td className="py-1.5 pr-3 text-muted-foreground tabular-nums">
+                          {dayLabel(r.d)}
+                        </td>
+                        <td className="max-w-72 truncate py-1.5 pr-3">
+                          {bookTitles.get(r.book)?.title ?? r.book}
+                        </td>
+                        <td className="py-1.5 pr-3">{marketplaceLabel(r.m)}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums">
+                          {formatInt(s.units)}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatInt(s.kenp)}</td>
+                        <td className="py-1.5 text-right font-medium tabular-nums">
+                          {formatEuro(s.royalty)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {movements.length > MOVEMENTS_SHOWN && (
+                <p className="pt-2 text-xs text-muted-foreground">
+                  I primi {MOVEMENTS_SHOWN} di {formatInt(movements.length)}: restringi il periodo o
+                  filtra un libro per vederli tutti.
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {hasAds && (
         <section
@@ -747,7 +850,7 @@ export function SalesView({
 
       <Panel
         title="Andamento"
-        description={`${METRICS.find((m) => m.value === state.metric)!.label} per ${GRANULARITIES.find((g) => g.value === granularity)!.label.toLowerCase()}, ${bucketLabel(range.from, "day")} – ${bucketLabel(range.to, "day")}`}
+        description={`${negative ? "Resi: " : ""}${METRICS.find((m) => m.value === state.metric)!.label} per ${GRANULARITIES.find((g) => g.value === granularity)!.label.toLowerCase()}, ${oneDay ? dayLabel(range.from) : `${bucketLabel(range.from, "day")} – ${bucketLabel(range.to, "day")}`}`}
         actions={
           <div role="radiogroup" aria-label="Misura" className="flex rounded-md border p-0.5">
             {METRICS.map((m) => (
@@ -792,22 +895,25 @@ export function SalesView({
         />
       </Panel>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Panel
-          title="Royalty cumulate"
-          description="Totale progressivo nel periodo"
-          table={{
-            headers: ["Periodo", "Cumulato"],
-            rows: cumulative.map((c) => [c.detail, formatEuro(c.value)]),
-          }}
-        >
-          <AreaLine
-            data={cumulative}
-            format={formatEuro}
-            formatAxis={formatEuroCompact}
-            label="Royalty cumulate"
-          />
-        </Panel>
+      <div className={cn("grid gap-5", !oneDay && "lg:grid-cols-2")}>
+        {/* One day has nothing to accumulate. */}
+        {!oneDay && (
+          <Panel
+            title="Royalty cumulate"
+            description="Totale progressivo nel periodo"
+            table={{
+              headers: ["Periodo", "Cumulato"],
+              rows: cumulative.map((c) => [c.detail, formatEuro(c.value)]),
+            }}
+          >
+            <AreaLine
+              data={cumulative}
+              format={formatEuro}
+              formatAxis={formatEuroCompact}
+              label="Royalty cumulate"
+            />
+          </Panel>
+        )}
         <Panel
           title="Mix per formato"
           description="Quota delle royalty per formato e KENP"
@@ -836,7 +942,11 @@ export function SalesView({
       <div className="grid gap-5 lg:grid-cols-2">
         <Panel
           title="Per mercato"
-          description="Royalty per marketplace Amazon"
+          description={
+            negative
+              ? "Royalty perse per resi, per marketplace Amazon"
+              : "Royalty per marketplace Amazon"
+          }
           table={{
             headers: ["Mercato", "Royalty", "Copie", "KENP"],
             rows: byMarket.map(([m, s]) => [
@@ -854,13 +964,17 @@ export function SalesView({
               label: marketplaceLabel(m),
               value: Math.max(0, s.royalty),
               display: formatEuro(s.royalty),
-              detail: `${formatInt(s.units)} copie`,
+              detail: `${formatInt(s.units)} ${negative ? "copie rese" : "copie"}`,
             }))}
           />
         </Panel>
         <Panel
           title="Per collana"
-          description="Royalty dei libri raggruppati per collana KDP"
+          description={
+            negative
+              ? "Royalty perse per resi, per collana KDP"
+              : "Royalty dei libri raggruppati per collana KDP"
+          }
           table={{
             headers: ["Collana", "Royalty", "Copie"],
             rows: bySeries.map(([k, s]) => [k, formatEuro(s.royalty), formatInt(s.units)]),
@@ -887,8 +1001,9 @@ export function SalesView({
         <div className="flex flex-col gap-0.5">
           <h2 className="font-semibold">Libri</h2>
           <p className="text-xs text-muted-foreground">
-            Clicca un titolo per filtrare tutta la pagina su quel libro. Tendenza: ultimi{" "}
-            {sparkBuckets.length} periodi.
+            {negative && "Solo i resi: copie rese, pagine stornate e royalty perse. "}
+            Clicca un titolo per filtrare tutta la pagina su quel libro.
+            {sparkBuckets.length > 1 && ` Tendenza: ultimi ${sparkBuckets.length} periodi.`}
           </p>
           {onlyUnresolved && (
             <p className="text-xs" data-testid="only-unresolved">
@@ -1075,7 +1190,7 @@ export function SalesView({
         </div>
       </section>
 
-      {seriesReports.length > 0 && (
+      {!negative && seriesReports.length > 0 && (
         <Panel
           title="Read-through delle collane"
           description="Copie di ogni volume nel periodo e quante ne vende per 100 del volume precedente; l'ordine dei volumi si corregge in Libri e ASIN"
@@ -1140,7 +1255,7 @@ export function SalesView({
         </Panel>
       )}
 
-      {state.book && impacts.length > 0 && (
+      {!negative && state.book && impacts.length > 0 && (
         <Panel
           title="Storico prezzi"
           description="Prezzi di listino visti nel Bookshelf a ogni import, con la media giornaliera nei 14 giorni prima e dopo il cambio"
@@ -1195,30 +1310,33 @@ export function SalesView({
       )}
 
       <div className="grid gap-5 lg:grid-cols-2">
-        <Panel
-          title="Giorno della settimana"
-          description="Royalty medie per giorno nel periodo"
-          table={{
-            headers: ["Giorno", "Media"],
-            rows: WEEKDAYS.map((d, i) => [d, formatEuro(weekdays[i])]),
-          }}
-        >
-          <StackedColumns
-            data={WEEKDAYS.map((d, i) => ({
-              label: d.slice(0, 3),
-              detail: d,
-              values: [weekdays[i]],
-            }))}
-            series={[{ key: "avg", label: "Media", color: "var(--chart-1)" }]}
-            format={formatEuro}
-            formatAxis={formatEuroCompact}
-            label="Royalty medie per giorno della settimana"
-            height={180}
-          />
-        </Panel>
+        {/* Under a week some weekdays have no day to average. */}
+        {daysBetween(range.from, range.to) >= 6 && (
+          <Panel
+            title="Giorno della settimana"
+            description="Royalty medie per giorno nel periodo"
+            table={{
+              headers: ["Giorno", "Media"],
+              rows: WEEKDAYS.map((d, i) => [d, formatEuro(weekdays[i])]),
+            }}
+          >
+            <StackedColumns
+              data={WEEKDAYS.map((d, i) => ({
+                label: d.slice(0, 3),
+                detail: d,
+                values: [weekdays[i]],
+              }))}
+              series={[{ key: "avg", label: "Media", color: "var(--chart-1)" }]}
+              format={formatEuro}
+              formatAxis={formatEuroCompact}
+              label="Royalty medie per giorno della settimana"
+              height={180}
+            />
+          </Panel>
+        )}
         <Panel
           title="Calendario"
-          description={`Royalty giornaliere, ultime 26 settimane fino al ${bucketLabel(heatEnd, "day")}`}
+          description={`${negative ? "Royalty perse" : "Royalty giornaliere"}, ultime 26 settimane fino al ${bucketLabel(heatEnd, "day")}`}
           table={{
             headers: ["Giorno", "Royalty"],
             rows: [...daily]
@@ -1261,7 +1379,7 @@ export function SalesView({
         </Panel>
       )}
 
-      {launchSeries.length > 0 && (
+      {!negative && launchSeries.length > 0 && (
         <Panel
           title="Curve di lancio"
           description={`Copie cumulate nei primi ${LAUNCH_DAYS} giorni dalla prima vendita: i ${launchSeries.length} libri più venduti del periodo`}
@@ -1468,11 +1586,14 @@ export function Tile({
   previous,
   invert,
   hint,
+  compareTo,
 }: {
   label: string;
   value: string;
   delta: number | null;
   previous: string;
+  /** What the delta compares with ("vs periodo precedente" by default). */
+  compareTo?: string;
   /** Up is bad (a cost): swap the colors. */
   invert?: boolean;
   /** Shown instead of the comparison when `delta` is null. */
@@ -1487,7 +1608,7 @@ export function Tile({
           {previous} · {hint}
         </span>
       ) : (
-        <Delta value={delta} previous={previous} invert={invert} />
+        <Delta value={delta} previous={previous} invert={invert} label={compareTo} />
       )}
     </div>
   );
@@ -1683,6 +1804,14 @@ function Filters({
             </Chip>
           ))}
         </ChipGroup>
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <Checkbox
+            checked={state.negative}
+            onCheckedChange={(checked) => update({ negative: checked === true })}
+            aria-label="Solo resi (movimenti negativi)"
+          />
+          Solo resi (movimenti negativi)
+        </label>
         <ChipGroup label="Mercati">
           {markets.map((m) => (
             <Chip

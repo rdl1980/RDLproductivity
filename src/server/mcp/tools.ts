@@ -1168,7 +1168,10 @@ export function registerTools(server: McpServer) {
       description:
         "Sales imported from the KDP Reports (both accounts): units, KENP pages read and royalties " +
         "(EUR, KDP estimates) between two dates, with totals per month, marketplace and book " +
-        "(ASINs included). Use it for data-driven questions: best sellers, trends, markets, formats.",
+        "(ASINs included). Use it for data-driven questions: best sellers, trends, markets, formats. " +
+        "For today pass today's date (Europe/Rome) as from and to: KDP updates its reports a few " +
+        "hours late, so today is partial. negativeOnly keeps only the returns (KDP nets them into " +
+        "the day they happen) as positive amounts lost, with each movement listed.",
       inputSchema: z.object({
         from: z
           .string()
@@ -1179,11 +1182,17 @@ export function registerTools(server: McpServer) {
           .regex(/^\d{4}-\d{2}-\d{2}$/)
           .describe("Last day, YYYY-MM-DD"),
         account: kdpAccount.optional(),
+        negativeOnly: z
+          .boolean()
+          .optional()
+          .describe("Only returns: units, KENP and royalty below zero, as amounts lost"),
       }),
       annotations: READ,
     },
-    async ({ from, to, account }) =>
-      from > to ? fail("Intervallo non valido.") : ok(await getSalesSummary(from, to, account)),
+    async ({ from, to, account, negativeOnly }) =>
+      from > to
+        ? fail("Intervallo non valido.")
+        : ok(await getSalesSummary(from, to, account, negativeOnly ?? false)),
   );
 
   defineTool(

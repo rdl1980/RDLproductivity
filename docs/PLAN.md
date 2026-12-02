@@ -99,6 +99,7 @@ Stato: `[ ]` da fare · `[~]` in corso · `[x]` fatto
 - [x] Robotti&Robotte: calendario editoriale del canale (specifica in `docs/specifiche-calendario-contenuti.md`) con schede, layer per piattaforma, metriche, voti, piano settimanale A/B/C/D, pannello «Da fare» e 13 tool MCP
 - [x] Social: una voce di menu con selettore dei canali (Robotti & Robotte, Rosario Di Leva scrittore, Ufficio Relazioni, Squadra Corta IT ed EN), stesse funzioni per ogni canale, redirect dalle vecchie URL, promemoria Telegram escludibile per canale, `progetto` MCP su tutti i canali
 - [x] Confronto versioni `/confronta`: due versioni di un documento (.docx, .txt, .md) dal computer o dagli allegati di una card (pulsante "Confronta versioni" con almeno due documenti allegati), vista affiancata o unica con parole tolte e aggiunte evidenziate, solo modifiche, opzioni per ignorare spazi, maiuscole e tipografia, navigazione fra le modifiche; tool MCP `compare_attachments`
+- [x] Vendite KDP: periodo «Oggi» (fuso Europe/Rome, confronto con ieri, avviso sui report in ritardo) e filtro «Solo resi» (`neg=1`) con elenco dei movimenti negativi; `get_kdp_sales` con `negativeOnly`
 
 ## Dopo l'MVP (idee)
 
