@@ -4,19 +4,24 @@ import {
   autoGranularity,
   bucketStart,
   change,
+  comparisonRange,
   coveredDays,
   decodeSalesHash,
   encodeSalesHash,
   filterRecords,
+  isNegativeMovement,
   launchCurve,
+  negativeMovements,
   NO_PEN_NAME,
   OTHER_PEN_NAMES,
   parseTitleKey,
   penNameSeries,
+  periodRange,
   previousMonthToDate,
   previousPeriod,
   salesSyncFrom,
   SALE_SOURCES,
+  SALES_PERIODS,
   type SaleRecord,
   salesPayloadSchema,
   sumRecords,
@@ -325,5 +330,96 @@ describe("penNameSeries", () => {
       [OTHER_PEN_NAMES, 5],
       [NO_PEN_NAME, 3],
     ]);
+  });
+});
+
+describe("period Oggi", () => {
+  const today = "2026-12-02";
+  const state = { from: "2026-01-01", to: "2026-01-31" };
+
+  it("comes first in the picker", () => {
+    expect(SALES_PERIODS[0]).toEqual({ value: "today", label: "Oggi" });
+  });
+
+  it("covers today only and compares with yesterday", () => {
+    const range = periodRange({ ...state, period: "today" }, today, "2020-01-01");
+    expect(range).toEqual({ from: today, to: today });
+    expect(comparisonRange("today", range, today)).toEqual({
+      from: "2026-12-01",
+      to: "2026-12-01",
+    });
+  });
+
+  it("compares the first of the month with the last day of the previous one", () => {
+    const range = periodRange({ ...state, period: "today" }, "2026-03-01", "2020-01-01");
+    expect(comparisonRange("today", range, "2026-03-01")).toEqual({
+      from: "2026-02-28",
+      to: "2026-02-28",
+    });
+  });
+
+  it("charts one day by day, in one bucket", () => {
+    expect(autoGranularity(today, today)).toBe("day");
+    const series = timeSeries([rec(today, { eu: 2, re: 5 })], today, today, "day", ALL);
+    expect(series).toHaveLength(1);
+    expect(series[0].sums.royalty).toBe(5);
+  });
+
+  it("keeps the other periods as they were", () => {
+    expect(periodRange({ ...state, period: "mtd" }, today, "2020-01-01")).toEqual({
+      from: "2026-12-01",
+      to: today,
+    });
+    const range = periodRange({ ...state, period: "30d" }, today, "2020-01-01");
+    expect(comparisonRange("30d", range, today)).toEqual(previousPeriod(range.from, range.to));
+    expect(comparisonRange("mtd", range, today)).toEqual(previousMonthToDate(today));
+    expect(
+      periodRange({ period: "custom", from: "2026-02-10", to: "2026-02-01" }, today, ""),
+    ).toEqual({ from: "2026-02-01", to: "2026-02-10" });
+  });
+});
+
+describe("negativeMovements", () => {
+  const sale = rec("2026-11-01", { eu: 3, re: 7.5, k: 100, rk: 0.4 });
+  const ebookReturn = rec("2026-11-02", { eu: -1, re: -2.5 });
+  // A paperback sold and an eBook returned on the same day and marketplace.
+  const mixed = rec("2026-11-03", { m: "Amazon.com", eu: -1, re: -2, pu: 2, rp: 6 });
+  const kenpReversal = rec("2026-11-04", { k: -50, rk: -0.2 });
+
+  it("recognizes a row with anything below zero", () => {
+    expect(isNegativeMovement(sale)).toBe(false);
+    expect(isNegativeMovement(ebookReturn)).toBe(true);
+    expect(isNegativeMovement(mixed)).toBe(true);
+    expect(isNegativeMovement(kenpReversal)).toBe(true);
+    expect(isNegativeMovement(rec("2026-11-05", { rh: -0.01 }))).toBe(true);
+  });
+
+  it("keeps only the returns, as positive amounts lost", () => {
+    const out = negativeMovements([sale, ebookReturn, mixed, kenpReversal]);
+    expect(out.map((r) => r.d)).toEqual(["2026-11-02", "2026-11-03", "2026-11-04"]);
+    // The paperback sale of the mixed row is dropped, the eBook return kept.
+    expect(out[1]).toMatchObject({ m: "Amazon.com", eu: 1, re: 2, pu: 0, rp: 0 });
+    const sums = sumRecords(out, ALL);
+    expect(sums.units).toBe(2);
+    expect(sums.kenp).toBe(50);
+    expect(sums.royalty).toBeCloseTo(4.7);
+  });
+
+  it("does not change the records it reads", () => {
+    negativeMovements([ebookReturn]);
+    expect(ebookReturn.eu).toBe(-1);
+  });
+
+  it("follows the period, account, marketplace and book filters", () => {
+    const out = negativeMovements([sale, ebookReturn, mixed, kenpReversal]);
+    const filtered = filterRecords(out, {
+      from: "2026-11-01",
+      to: "2026-11-03",
+      account: "all",
+      markets: new Set(["Amazon.it"]),
+      book: null,
+    });
+    expect(filtered).toHaveLength(1);
+    expect(sumRecords(filtered, new Set(["ebook"] as const)).royalty).toBe(2.5);
   });
 });

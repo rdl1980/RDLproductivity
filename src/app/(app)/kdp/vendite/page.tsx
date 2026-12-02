@@ -3,7 +3,13 @@ import { headers } from "next/headers";
 
 import { SalesView, type SalesState } from "@/components/sales/sales-view";
 import { KDP_ACCOUNT_VALUES, type KdpAccount, type KdpAccountScope, todayIn } from "@/lib/kdp";
-import { addDays, GRANULARITIES, SALE_SOURCES, type SaleSource } from "@/lib/kdp-sales";
+import {
+  addDays,
+  GRANULARITIES,
+  SALE_SOURCES,
+  SALES_PERIOD_VALUES,
+  type SaleSource,
+} from "@/lib/kdp-sales";
 import { getRoyaltyBetween } from "@/server/queries/kdp-finance";
 import { getKdpGoals } from "@/server/queries/kdp-goals";
 import { getSalesData } from "@/server/queries/kdp-sales";
@@ -15,7 +21,6 @@ export const metadata: Metadata = { title: "Vendite KDP · RDL Productivity" };
 /** The app is single-user: "today" is the owner's. */
 const TIME_ZONE = process.env.DEFAULT_TIME_ZONE ?? "Europe/Rome";
 
-const PERIODS = ["mtd", "30d", "90d", "12m", "ytd", "all", "custom"] as const;
 const METRICS = ["royalty", "units", "kenp"] as const;
 const isDay = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -38,7 +43,7 @@ export default async function SalesPage({ searchParams }: PageProps<"/kdp/vendit
     (SALE_SOURCES as readonly string[]).includes(s),
   );
   const initial: SalesState = {
-    period: pick(params.period, PERIODS, "90d"),
+    period: pick(params.period, SALES_PERIOD_VALUES, "90d"),
     from: isDay(params.from) ? params.from : addDays(today, -89),
     to: isDay(params.to) ? params.to : today,
     account: pick<KdpAccountScope>(params.account, [...KDP_ACCOUNT_VALUES, "all", "core"], "core"),
@@ -47,6 +52,7 @@ export default async function SalesPage({ searchParams }: PageProps<"/kdp/vendit
     book: typeof params.book === "string" && params.book ? params.book : null,
     granularity: pick(params.gran, ["auto", ...GRANULARITIES.map((g) => g.value)], "auto"),
     metric: pick(params.metric, METRICS, "royalty"),
+    negative: params.neg === "1",
   };
 
   return (
