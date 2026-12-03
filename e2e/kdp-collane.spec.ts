@@ -90,6 +90,11 @@ test("series: Bookshelf books, planned books, publication dates and links", asyn
   await expect(rows).toHaveCount(2);
   await expectNoSeriousA11yIssues(page);
 
+  // A later import that does not recognise the series line keeps the series.
+  await importOn(shelf(books.map((book) => ({ ...book, series: null }))), /\/kdp\/libri(\?|$)/);
+  await page.goto(seriesUrl);
+  await expect(rows).toHaveCount(2);
+
   // A planned book.
   await page.getByRole("button", { name: "Libro in lavorazione" }).click();
   const dialog = page.getByRole("dialog");
@@ -150,12 +155,6 @@ test("series: Bookshelf books, planned books, publication dates and links", asyn
   await expect(planned).toContainText(asin("C4"));
   await expect(planned.locator("td").first()).toHaveText("3");
   await expect(rows).toHaveCount(4);
-
-  // A Bookshelf read that finds no series at all keeps the known ones.
-  await importOn(shelf(books.map((b) => ({ ...b, series: null }))), /\/kdp\/libri(\?|$)/);
-  await page.goto(seriesUrl);
-  await expect(row(`Primo ${stamp}`)).toBeVisible();
-  await expect(row(`Secondo ${stamp}`)).toBeVisible();
 
   // Removing the hand-added book; the undo brings it back.
   await row(`Sciolto ${stamp}`)
