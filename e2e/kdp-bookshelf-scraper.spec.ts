@@ -72,3 +72,32 @@ test("the Bookshelf scraper reads every page quickly and reports its progress", 
   // 50 rows per page, 3 pages: a few seconds, not the old fixed waits.
   expect(seconds).toBeLessThan(8);
 });
+
+test("the Bookshelf scraper finds the series line above or below the title", async ({ page }) => {
+  const row = (id: string, lines: string[]) =>
+    `<tr id="${id}"><td>${lines.map((l) => `<div>${l}</div>`).join("")}</td></tr>`;
+  await page.setContent(`<!doctype html><html><body>
+<table class="refreshedbookshelftable"><tbody>
+${row("A", ["Libro in saga uno", "Titolo A: sottotitolo", "by Autrice", "Kindle eBook", "Live", "ASIN: B0AAAAAAAA"])}
+${row("B", ["Titolo B", "da Autrice", "Libro 2 di 5: Saga Due", "Kindle eBook", "Live", "ASIN: B0BBBBBBBB"])}
+${row("C", ["Book 3 of 5 in Saga Tre", "Bozza salvata", "Titolo C", "by Autrice", "Paperback", "Draft"])}
+${row("D", ["Serie A: tattiche moderne", "by Autore", "Kindle eBook", "Live", "ASIN: B0DDDDDDDD"])}
+</tbody></table></body></html>`);
+  await page.evaluate(
+    scraperSourceWith({
+      deliver: "(hash) => { window.__done = hash; }",
+      fail: "(message) => { window.__failed = message; }",
+      onPage: "true",
+    }),
+  );
+  await page.waitForFunction(() => "__done" in window || "__failed" in window);
+  const done = await page.evaluate(() => (window as unknown as { __done?: string }).__done);
+  const json = Buffer.from(done!.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString();
+  const books = JSON.parse(json).books as { kdpId: string; title: string; series: string | null }[];
+  const byId = Object.fromEntries(books.map((b) => [b.kdpId, b]));
+  expect(byId.A).toMatchObject({ title: "Titolo A: sottotitolo", series: "Libro in saga uno" });
+  expect(byId.B).toMatchObject({ title: "Titolo B", series: "Libro 2 di 5: Saga Due" });
+  expect(byId.C).toMatchObject({ title: "Titolo C", series: "Book 3 of 5 in Saga Tre" });
+  // A title that only looks like a series line stays the title.
+  expect(byId.D).toMatchObject({ title: "Serie A: tattiche moderne", series: null });
+});

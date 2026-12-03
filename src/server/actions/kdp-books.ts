@@ -110,6 +110,12 @@ export async function importKdpBooks(
     }),
     db.kdpBook.count({ where: { account } }),
   ]);
+  // A Bookshelf read that finds no series at all, on an account whose books
+  // have some, means the series line was not recognised (KDP changed its
+  // layout): keep the known series instead of clearing them all.
+  const keepSeries =
+    !payload.books.some((book) => cleanSeries(book.series)) &&
+    (await db.kdpBook.count({ where: { account, series: { not: null } } })) > 0;
   const previousFormats = new Map(previous.map((book) => [book.kdpId, parseFormats(book.formats)]));
   const existing = new Set(previousFormats.keys());
 
@@ -124,7 +130,7 @@ export async function importKdpBooks(
         asins += formats.filter((f) => f.asin).length;
         const fields = {
           title: book.title,
-          series: cleanSeries(book.series),
+          ...(!keepSeries && { series: cleanSeries(book.series) }),
           ...(book.author !== undefined && { author: cleanAuthor(book.author) }),
           formats: formats as Prisma.InputJsonValue,
           missingSince: null,
@@ -189,7 +195,8 @@ export async function importKdpBooks(
       `; ${stats.confirmed} collegamenti automatici, ${stats.suggested} da confermare` +
       (automation.tasks || automation.cards
         ? `; ${automation.tasks} uscite segnate nel calendario, ${automation.cards} card aggiornate`
-        : ""),
+        : "") +
+      (keepSeries ? "; nessuna serie letta dal Bookshelf, tenute quelle già note" : ""),
     entityIds: [],
   });
   revalidatePath(PATH);

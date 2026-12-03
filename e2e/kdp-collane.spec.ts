@@ -151,6 +151,12 @@ test("series: Bookshelf books, planned books, publication dates and links", asyn
   await expect(planned.locator("td").first()).toHaveText("3");
   await expect(rows).toHaveCount(4);
 
+  // A Bookshelf read that finds no series at all keeps the known ones.
+  await importOn(shelf(books.map((b) => ({ ...b, series: null }))), /\/kdp\/libri(\?|$)/);
+  await page.goto(seriesUrl);
+  await expect(row(`Primo ${stamp}`)).toBeVisible();
+  await expect(row(`Secondo ${stamp}`)).toBeVisible();
+
   // Removing the hand-added book; the undo brings it back.
   await row(`Sciolto ${stamp}`)
     .getByRole("button", { name: `Togli Sciolto ${stamp} dalla collana` })

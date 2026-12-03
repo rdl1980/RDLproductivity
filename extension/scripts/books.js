@@ -20,6 +20,7 @@
     "Paperback": "paperback", "Versione cartacea": "paperback", "Copertina flessibile": "paperback",
     "Hardcover": "hardcover", "Copertina rigida": "hardcover",
   };
+  const SERIES_LINE = /^(?:(?:libro|book|volume|vol\.?|parte|part)(?:\s+\d+)?(?:\s+(?:di|of)\s+\d+)?\s*(?:in|di|of|:)|part of|parte di|fa parte di|(?:della )?serie\s*:|series\s*:)\s*(\S.*)$/i;
   const STATUS = /^(Draft|Bozza|Live|Online|Pubblicato|In review|In revisione|Publishing|In pubblicazione|Blocked|Bloccato|Unpublished|Non pubblicato)$/i;
   const started = Date.now();
   const elapsed = () => Math.round((Date.now() - started) / 1000) + " s";
@@ -47,8 +48,15 @@
     return [...document.querySelectorAll(ROWS)].map((row) => {
       const lines = row.innerText.split("\n").map((s) => s.trim()).filter(Boolean);
       const by = lines.findIndex((l) => /^(by|da) /.test(l));
-      const title = by > 0 ? lines[by - 1] : lines[0];
-      const series = by > 1 && /^(Libro in|Book in|Part of) /i.test(lines[by - 2]) ? lines[by - 2] : null;
+      // The series line sits near the title and the author, above or below:
+      // look a few lines around them, never at the title itself.
+      let seriesAt = -1;
+      for (let i = Math.max(0, by - 4); by >= 0 && i <= by + 3 && i < lines.length; i++) {
+        if (i !== by && i !== by - 1 && SERIES_LINE.test(lines[i])) { seriesAt = i; break; }
+      }
+      const titleAt = by - 1 === seriesAt ? by - 2 : by - 1;
+      const title = titleAt >= 0 ? lines[titleAt] : lines[0];
+      const series = seriesAt >= 0 ? lines[seriesAt] : null;
       const author = by >= 0 ? lines[by].replace(/^(by|da) /, "").trim() || null : null;
       const formats = [];
       let cur = null;

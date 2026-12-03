@@ -213,6 +213,22 @@ describe("import payload", () => {
     expect(cleanSeries(decoded.books[0].series)).toBe("l'evoluzione tattica nel calcio");
   });
 
+  it("reads the series name from every form of the series line", () => {
+    for (const line of [
+      "Libro in l'evoluzione tattica nel calcio",
+      "Book in L'evoluzione tattica nel calcio",
+      "Book 3 in l'evoluzione tattica nel calcio",
+      "Libro 3 di 5: l'evoluzione tattica nel calcio",
+      "Book 3 of 5 in l'evoluzione tattica nel calcio",
+      "Part of l'evoluzione tattica nel calcio",
+      "Parte di l'evoluzione tattica nel calcio",
+      "Serie: l'evoluzione tattica nel calcio",
+    ]) {
+      expect(cleanSeries(line)?.toLowerCase(), line).toBe("l'evoluzione tattica nel calcio");
+    }
+    expect(cleanSeries("  ")).toBeNull();
+  });
+
   it("rejects malformed ASINs", () => {
     const result = importPayloadSchema.safeParse({
       v: 1,
