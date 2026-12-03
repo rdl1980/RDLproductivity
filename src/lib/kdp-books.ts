@@ -206,8 +206,17 @@ export function cleanAuthor(author: string | null | undefined): string | null {
   return value || null;
 }
 
+/**
+ * The Bookshelf's series line, in the forms KDP has used in English and
+ * Italian: "Libro in X", "Book 2 in X", "Libro 2 di 5: X", "Book 2 of 5 in X",
+ * "Part of X", "Parte di X", "Serie: X". Group 1 is the series name.
+ */
+export const SERIES_LINE =
+  /^(?:(?:libro|book|volume|vol\.?|parte|part)(?:\s+\d+)?(?:\s+(?:di|of)\s+\d+)?\s*(?:in|di|of|:)|part of|parte di|fa parte di|(?:della )?serie\s*:|series\s*:)\s*(\S.*)$/i;
+
 export function cleanSeries(series: string | null | undefined): string | null {
-  const value = (series ?? "").replace(/^(libro in|book in|part of)\s+/i, "").trim();
+  const text = (series ?? "").trim();
+  const value = (SERIES_LINE.exec(text)?.[1] ?? text).trim();
   return value || null;
 }
 

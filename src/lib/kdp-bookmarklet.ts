@@ -5,6 +5,8 @@
  * kdp.amazon.com, outside the app. The browser extension runs the same
  * code with other `deliver`/`fail` hooks (see `extension/generate.ts`).
  */
+import { SERIES_LINE } from "./kdp-books";
+
 const SCRAPER = String.raw`
 (async () => {
   try {
@@ -22,6 +24,7 @@ const SCRAPER = String.raw`
     "Paperback": "paperback", "Versione cartacea": "paperback", "Copertina flessibile": "paperback",
     "Hardcover": "hardcover", "Copertina rigida": "hardcover",
   };
+  const SERIES_LINE = __SERIES_LINE__;
   const STATUS = /^(Draft|Bozza|Live|Online|Pubblicato|In review|In revisione|Publishing|In pubblicazione|Blocked|Bloccato|Unpublished|Non pubblicato)$/i;
   const started = Date.now();
   const elapsed = () => Math.round((Date.now() - started) / 1000) + " s";
@@ -49,8 +52,15 @@ const SCRAPER = String.raw`
     return [...document.querySelectorAll(ROWS)].map((row) => {
       const lines = row.innerText.split("\n").map((s) => s.trim()).filter(Boolean);
       const by = lines.findIndex((l) => /^(by|da) /.test(l));
-      const title = by > 0 ? lines[by - 1] : lines[0];
-      const series = by > 1 && /^(Libro in|Book in|Part of) /i.test(lines[by - 2]) ? lines[by - 2] : null;
+      // The series line sits near the title and the author, above or below:
+      // look a few lines around them, never at the title itself.
+      let seriesAt = -1;
+      for (let i = Math.max(0, by - 4); by >= 0 && i <= by + 3 && i < lines.length; i++) {
+        if (i !== by && i !== by - 1 && SERIES_LINE.test(lines[i])) { seriesAt = i; break; }
+      }
+      const titleAt = by - 1 === seriesAt ? by - 2 : by - 1;
+      const title = titleAt >= 0 ? lines[titleAt] : lines[0];
+      const series = seriesAt >= 0 ? lines[seriesAt] : null;
       const author = by >= 0 ? lines[by].replace(/^(by|da) /, "").trim() || null : null;
       const formats = [];
       let cur = null;
@@ -112,7 +122,8 @@ export type ScraperHooks = {
 };
 
 export function scraperSourceWith(hooks: ScraperHooks): string {
-  return SCRAPER.replace("__DELIVER__", `(${hooks.deliver})`)
+  return SCRAPER.replace("__SERIES_LINE__", SERIES_LINE.toString())
+    .replace("__DELIVER__", `(${hooks.deliver})`)
     .replaceAll("__FAIL__", `(${hooks.fail})`)
     .replace("__ON_PAGE__", hooks.onPage ?? 'location.hostname.endsWith("kdp.amazon.com")')
     .replaceAll("__PROGRESS__", `(${hooks.progress ?? "() => {}"})`)
