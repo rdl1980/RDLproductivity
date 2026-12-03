@@ -90,6 +90,11 @@ test("series: Bookshelf books, planned books, publication dates and links", asyn
   await expect(rows).toHaveCount(2);
   await expectNoSeriousA11yIssues(page);
 
+  // A later import that does not recognise the series line keeps the series.
+  await importOn(shelf(books.map((book) => ({ ...book, series: null }))), /\/kdp\/libri(\?|$)/);
+  await page.goto(seriesUrl);
+  await expect(rows).toHaveCount(2);
+
   // A planned book.
   await page.getByRole("button", { name: "Libro in lavorazione" }).click();
   const dialog = page.getByRole("dialog");
