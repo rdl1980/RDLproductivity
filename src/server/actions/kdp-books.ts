@@ -122,9 +122,13 @@ export async function importKdpBooks(
       for (const book of payload.books) {
         const formats = toStoredFormats(book.formats, book.title);
         asins += formats.filter((f) => f.asin).length;
+        // A row without a recognised series line keeps the stored series: the
+        // scraper cannot tell "no series" from a series line it does not parse,
+        // and wiping it would empty every series of the account.
+        const series = cleanSeries(book.series);
         const fields = {
           title: book.title,
-          series: cleanSeries(book.series),
+          ...(series && { series }),
           ...(book.author !== undefined && { author: cleanAuthor(book.author) }),
           formats: formats as Prisma.InputJsonValue,
           missingSince: null,
