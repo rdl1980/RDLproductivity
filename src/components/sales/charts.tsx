@@ -716,3 +716,187 @@ export function Sparkline({ values, label }: { values: number[]; label: string }
     </svg>
   );
 }
+
+export type DonutSlice = Series & {
+  /** Real (net) value, shown in the legend; may be negative. */
+  value: number;
+  /** Fraction of the pie (0–1), on the positive values only. */
+  share: number;
+  /** Net value below zero: left out of the pie, flagged in the legend. */
+  negative?: boolean;
+};
+
+/** Arc of a donut ring between two angles (radians, 0 = top, clockwise). */
+function ringArc(cx: number, cy: number, r: number, inner: number, a0: number, a1: number) {
+  // Rounded: server and browser trigonometry differ in the last digits, and the page must hydrate.
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const point = (radius: number, a: number) =>
+    `${round(cx + radius * Math.sin(a))},${round(cy - radius * Math.cos(a))}`;
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return (
+    `M${point(r, a0)}A${r},${r} 0 ${large} 1 ${point(r, a1)}` +
+    `L${point(inner, a1)}A${inner},${inner} 0 ${large} 0 ${point(inner, a0)}Z`
+  );
+}
+
+/**
+ * Part-to-whole as a donut (≤ 6 slices), with a 2px surface gap between
+ * slices and the legend as a list of values and shares: the list carries
+ * every number, so screen readers and keyboards never need the pie. With
+ * `onSelect`, legend rows are buttons and slices are clickable.
+ */
+export function Donut({
+  slices,
+  format,
+  label,
+  total,
+  totalLabel,
+  onSelect,
+  selectHint,
+  selectable = () => true,
+  empty,
+  testId,
+}: {
+  slices: DonutSlice[];
+  format: (v: number) => string;
+  label: string;
+  /** Sum shown in the hole (the positive values). */
+  total: number;
+  totalLabel: string;
+  onSelect?: (key: string) => void;
+  /** Read after a legend button's text by screen readers, e.g. "filtra la pagina". */
+  selectHint?: string;
+  /** Slices that `onSelect` accepts; default all. */
+  selectable?: (key: string) => boolean;
+  empty: string;
+  testId?: string;
+}) {
+  const [active, setActive] = useState<string | null>(null);
+  const size = 168;
+  const c = size / 2;
+  const r = c - 2;
+  const inner = r * 0.62;
+  const drawn = slices.filter((s) => s.share > 0);
+  const arcs = drawn.reduce<{ slice: DonutSlice; a0: number; a1: number }[]>((list, s) => {
+    const a0 = list.at(-1)?.a1 ?? 0;
+    return [...list, { slice: s, a0, a1: a0 + s.share * 2 * Math.PI }];
+  }, []);
+  const focus = slices.find((s) => s.key === active);
+  const pick = (key: string) => (onSelect && selectable(key) ? () => onSelect(key) : undefined);
+  const percent = (s: DonutSlice) =>
+    s.negative ? "–" : `${(s.share * 100).toLocaleString("it-IT", { maximumFractionDigits: 1 })}%`;
+
+  if (total <= 0 || drawn.length === 0) {
+    return (
+      <p className="py-6 text-center text-sm text-muted-foreground" data-testid={testId}>
+        {empty}
+      </p>
+    );
+  }
+
+  return (
+    <div
+      className="flex flex-col items-center gap-4 sm:flex-row sm:items-start"
+      data-testid={testId}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        role="img"
+        aria-label={label}
+        className="shrink-0"
+      >
+        {arcs.length === 1 ? (
+          <circle
+            cx={c}
+            cy={c}
+            r={(r + inner) / 2}
+            fill="none"
+            stroke={arcs[0].slice.color}
+            strokeWidth={r - inner}
+            className={cn(pick(arcs[0].slice.key) && "cursor-pointer")}
+            onClick={pick(arcs[0].slice.key)}
+            onMouseEnter={() => setActive(arcs[0].slice.key)}
+            onMouseLeave={() => setActive(null)}
+            data-slice={arcs[0].slice.key}
+          />
+        ) : (
+          arcs.map(({ slice, a0, a1 }) => (
+            <path
+              key={slice.key}
+              d={ringArc(c, c, r, inner, a0, a1)}
+              fill={slice.color}
+              stroke="var(--background)"
+              strokeWidth={2}
+              strokeLinejoin="round"
+              opacity={active && active !== slice.key ? 0.45 : 1}
+              className={cn("transition-opacity", pick(slice.key) && "cursor-pointer")}
+              onClick={pick(slice.key)}
+              onMouseEnter={() => setActive(slice.key)}
+              onMouseLeave={() => setActive(null)}
+              data-slice={slice.key}
+            />
+          ))
+        )}
+        <text
+          x={c}
+          y={c - 4}
+          textAnchor="middle"
+          className="fill-foreground text-sm font-semibold tabular-nums"
+        >
+          {focus ? percent(focus) : format(total)}
+        </text>
+        <text x={c} y={c + 13} textAnchor="middle" className="fill-muted-foreground text-[11px]">
+          {focus ? truncate(focus.label, 20) : totalLabel}
+        </text>
+      </svg>
+      <ul className="flex w-full min-w-0 flex-col gap-1.5 text-sm">
+        {slices.map((s) => {
+          const row = (
+            <>
+              <span
+                aria-hidden
+                className="size-2.5 shrink-0 rounded-[3px]"
+                style={{ backgroundColor: s.color, opacity: s.negative ? 0.35 : 1 }}
+              />
+              <span className="min-w-0 truncate text-muted-foreground" title={s.label}>
+                {s.label}
+              </span>
+              <span className="ml-auto shrink-0 font-medium tabular-nums">{format(s.value)}</span>
+              <span className="w-12 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+                {percent(s)}
+              </span>
+            </>
+          );
+          return (
+            <li
+              key={s.key}
+              onMouseEnter={() => setActive(s.key)}
+              onMouseLeave={() => setActive(null)}
+            >
+              {pick(s.key) ? (
+                <button
+                  type="button"
+                  onClick={pick(s.key)}
+                  onFocus={() => setActive(s.key)}
+                  onBlur={() => setActive(null)}
+                  className="flex w-full items-center gap-2 rounded text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {row}
+                  {selectHint && <span className="sr-only">, {selectHint}</span>}
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">{row}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function truncate(text: string, max: number) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}

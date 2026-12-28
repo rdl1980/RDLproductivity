@@ -1167,8 +1167,9 @@ export function registerTools(server: McpServer) {
       title: "Get KDP sales",
       description:
         "Sales imported from the KDP Reports (both accounts): units, KENP pages read and royalties " +
-        "(EUR, KDP estimates) between two dates, with totals per month, marketplace and book " +
-        "(ASINs included). Use it for data-driven questions: best sellers, trends, markets, formats. " +
+        "(EUR, KDP estimates) between two dates, with totals per month, marketplace, format " +
+        "(eBook, paperback, hardcover, KENP, with percent shares) and book (ASINs included; sorted " +
+        "by royalty, so the first five are the top titles). Use it for data-driven questions: best sellers, trends, markets, formats. " +
         "For today pass today's date (Europe/Rome) as from and to: KDP updates its reports a few " +
         "hours late, so today is partial. negativeOnly keeps only the returns (KDP nets them into " +
         "the day they happen) as positive amounts lost, with each movement listed.",
