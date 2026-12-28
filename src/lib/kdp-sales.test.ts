@@ -11,8 +11,11 @@ import {
   filterRecords,
   isNegativeMovement,
   launchCurve,
+  metricOf,
+  metricSources,
   negativeMovements,
   NO_PEN_NAME,
+  OTHER_BOOKS_KEY,
   OTHER_PEN_NAMES,
   parseTitleKey,
   penNameSeries,
@@ -24,8 +27,10 @@ import {
   SALES_PERIODS,
   type SaleRecord,
   salesPayloadSchema,
+  sourceShares,
   sumRecords,
   timeSeries,
+  topBookShares,
   weekdayAverages,
 } from "./kdp-sales";
 
@@ -421,5 +426,102 @@ describe("negativeMovements", () => {
     });
     expect(filtered).toHaveLength(1);
     expect(sumRecords(filtered, new Set(["ebook"] as const)).royalty).toBe(2.5);
+  });
+});
+
+describe("topBookShares", () => {
+  const books = ["b1", "b2", "b3", "b4", "b5", "b6", "b7"];
+  // b1 earns 7 €, b2 6 € … b7 1 €.
+  const records = books.map((book, i) => rec("2025-01-01", { book, re: 7 - i, eu: 1 }));
+
+  it("keeps the five best books and sums the rest in Altri", () => {
+    const { slices, total, negativeRest } = topBookShares(records, ALL, "royalty");
+    expect(slices.map((s) => s.key)).toEqual(["b1", "b2", "b3", "b4", "b5", OTHER_BOOKS_KEY]);
+    expect(slices.at(-1)!.value).toBe(3);
+    expect(total).toBe(28);
+    expect(slices[0].share).toBeCloseTo(7 / 28);
+    expect(slices.reduce((sum, s) => sum + s.share, 0)).toBeCloseTo(1);
+    expect(negativeRest).toBe(0);
+  });
+
+  it("follows the measure", () => {
+    const byKenp = [
+      rec("2025-01-01", { book: "a", k: 10, re: 1 }),
+      rec("2025-01-01", { book: "b", k: 50 }),
+    ];
+    expect(topBookShares(byKenp, ALL, "kenp").slices.map((s) => s.key)).toEqual(["b", "a"]);
+    expect(topBookShares(byKenp, ALL, "royalty").slices.map((s) => s.key)).toEqual(["a"]);
+  });
+
+  it("leaves Altri out when five books or fewer sold", () => {
+    const { slices } = topBookShares(records.slice(0, 3), ALL, "units");
+    expect(slices.map((s) => s.key)).toEqual(["b1", "b2", "b3"]);
+    expect(slices.every((s) => s.share === 1 / 3)).toBe(true);
+  });
+
+  it("keeps net negative books out of the pie and reports them", () => {
+    const withReturns = [
+      rec("2025-01-01", { book: "good", eu: 4 }),
+      rec("2025-01-01", { book: "returned", eu: -2 }),
+      rec("2025-01-01", { book: "zero", eu: 0 }),
+    ];
+    const { slices, total, negativeRest } = topBookShares(withReturns, ALL, "units");
+    expect(slices.map((s) => s.key)).toEqual(["good"]);
+    expect(total).toBe(4);
+    expect(negativeRest).toBe(-2);
+  });
+
+  it("counts only the positive rest in Altri", () => {
+    const many = [
+      ...records.slice(0, 5),
+      rec("2025-01-01", { book: "x", re: 2 }),
+      rec("2025-01-01", { book: "y", re: -1 }),
+    ];
+    const { slices, negativeRest } = topBookShares(many, ALL, "royalty");
+    expect(slices.at(-1)).toMatchObject({ key: OTHER_BOOKS_KEY, value: 2 });
+    expect(negativeRest).toBe(-1);
+  });
+
+  it("is empty without positive values", () => {
+    expect(topBookShares([], ALL, "royalty")).toEqual({ slices: [], total: 0, negativeRest: 0 });
+  });
+
+  it("respects the selected sources", () => {
+    const mixed = [
+      rec("2025-01-01", { book: "e", re: 5 }),
+      rec("2025-01-01", { book: "p", rp: 9 }),
+    ];
+    expect(
+      topBookShares(mixed, new Set(["ebook"] as const), "royalty").slices.map((s) => s.key),
+    ).toEqual(["e"]);
+  });
+});
+
+describe("sourceShares", () => {
+  const sums = sumRecords(
+    [rec("2025-01-01", { eu: 3, pu: 1, hu: -1, k: 500, re: 6, rp: 3, rh: -2, rk: 1 })],
+    ALL,
+  );
+
+  it("splits royalty across the four sources, negatives out of the pie", () => {
+    const { slices, total } = sourceShares(sums, ALL, "royalty");
+    expect(slices.map((s) => s.key)).toEqual(["ebook", "paperback", "hardcover", "kenp"]);
+    expect(total).toBe(10);
+    expect(slices[0].share).toBeCloseTo(0.6);
+    expect(slices[2]).toMatchObject({ value: -2, share: 0, negative: true });
+  });
+
+  it("splits copies across the three formats only", () => {
+    const { slices, total } = sourceShares(sums, ALL, "units");
+    expect(slices.map((s) => s.key)).toEqual(["ebook", "paperback", "hardcover"]);
+    expect(total).toBe(4);
+  });
+
+  it("has KENP alone for pages, and follows the source filter", () => {
+    expect(sourceShares(sums, ALL, "kenp").slices).toEqual([
+      { key: "kenp", value: 500, share: 1, negative: false },
+    ]);
+    expect(metricSources(new Set(["paperback", "kenp"] as const), "units")).toEqual(["paperback"]);
+    expect(metricOf(sums, "units")).toBe(3);
   });
 });

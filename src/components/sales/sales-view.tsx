@@ -72,6 +72,8 @@ import {
   marketplaceLabel,
   negativeMovements,
   nextBucket,
+  OTHER_BOOKS,
+  OTHER_BOOKS_KEY,
   periodRange,
   SALE_SOURCES,
   SALES_PERIODS,
@@ -82,8 +84,10 @@ import {
   type Sums,
   SOURCE_COLORS,
   SOURCE_LABELS,
+  sourceShares,
   sumRecords,
   timeSeries,
+  topBookShares,
   unresolvedCounts,
   weekdayAverages,
 } from "@/lib/kdp-sales";
@@ -94,11 +98,11 @@ import type { CatalogBook, SalesImportInfo } from "@/server/queries/kdp-sales";
 
 import {
   AreaLine,
+  Donut,
   type HeatCell,
   Heatmap,
   Legend,
   MultiLine,
-  SegmentBar,
   type Series,
   Sparkline,
   StackedColumns,
@@ -565,6 +569,28 @@ export function SalesView({
     color: `var(--series-${i + 1})`,
   }));
 
+  // Pies: top 5 books and the split by format, in the chosen measure.
+  const metricLabel = METRICS.find((m) => m.value === state.metric)!.label;
+  const topBooks = topBookShares(current, sources, state.metric);
+  const topSlices = topBooks.slices.map((s, i) => ({
+    ...s,
+    label: s.key === OTHER_BOOKS_KEY ? OTHER_BOOKS : (bookTitles.get(s.key)?.title ?? s.key),
+    color: s.key === OTHER_BOOKS_KEY ? "var(--series-other)" : `var(--series-${i + 1})`,
+  }));
+  const formatShares = sourceShares(totals, sources, state.metric);
+  const formatSlices = formatShares.slices.map((s) => ({
+    ...s,
+    label: SOURCE_LABELS[s.key as SaleSource],
+    color: SOURCE_COLORS[s.key as SaleSource],
+  }));
+  const shareText = (share: number, negativeSlice: boolean) =>
+    negativeSlice
+      ? "fuori dalla torta"
+      : `${(share * 100).toLocaleString("it-IT", { maximumFractionDigits: 1 })}%`;
+  const pieTotalLabel = negative ? "persi in totale" : "in totale";
+  const pieNote =
+    "Quote calcolate sui valori positivi: un saldo negativo per resi resta fuori dalla torta.";
+
   const selectedBook = state.book ? bookTitles.get(state.book) : null;
   // A book without sales (e.g. opened from the pen name page) still shows in the picker.
   const unsold = state.book && !selectedBook ? catalog.find((c) => c.id === state.book) : undefined;
@@ -895,49 +921,108 @@ export function SalesView({
         />
       </Panel>
 
-      <div className={cn("grid gap-5", !oneDay && "lg:grid-cols-2")}>
-        {/* One day has nothing to accumulate. */}
-        {!oneDay && (
-          <Panel
-            title="Royalty cumulate"
-            description="Totale progressivo nel periodo"
-            table={{
-              headers: ["Periodo", "Cumulato"],
-              rows: cumulative.map((c) => [c.detail, formatEuro(c.value)]),
-            }}
-          >
-            <AreaLine
-              data={cumulative}
-              format={formatEuro}
-              formatAxis={formatEuroCompact}
-              label="Royalty cumulate"
-            />
-          </Panel>
-        )}
+      <div className="grid gap-5 lg:grid-cols-2">
         <Panel
-          title="Mix per formato"
-          description="Quota delle royalty per formato e KENP"
+          title="Top 5 titoli"
+          description={`${negative ? "Resi: " : ""}${metricLabel} dei cinque libri migliori nel periodo, il resto in «${OTHER_BOOKS}». ${pieNote}`}
           table={{
-            headers: ["Formato", "Royalty", "Copie"],
-            rows: royaltySources.map((s) => [
+            headers: ["Libro", metricLabel, "Quota"],
+            rows: topSlices.map((s) => [
+              s.label,
+              metricFormat(s.value),
+              shareText(s.share, s.negative),
+            ]),
+          }}
+        >
+          <Donut
+            slices={topSlices}
+            total={topBooks.total}
+            totalLabel={pieTotalLabel}
+            format={metricFormat}
+            label={`${metricLabel} dei cinque libri migliori: ${topSlices
+              .map((s) => `${s.label} ${shareText(s.share, s.negative)}`)
+              .join(", ")}`}
+            onSelect={(key) => update({ book: key })}
+            selectable={(key) => key !== OTHER_BOOKS_KEY}
+            selectHint="filtra la pagina su questo libro"
+            empty={
+              negative
+                ? "Nessun reso nel periodo con questi filtri."
+                : `Nessun libro con ${metricLabel.toLowerCase()} positive nel periodo con questi filtri.`
+            }
+            testId="pie-top-books"
+          />
+          {topBooks.negativeRest < 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="pie-top-books-negative">
+              Titoli con saldo negativo, fuori dalla torta: {metricFormat(topBooks.negativeRest)}
+            </p>
+          )}
+        </Panel>
+        <Panel
+          title="Per formato"
+          description={`${negative ? "Resi: " : ""}${metricLabel} per eBook, cartaceo, copertina rigida e KENP. ${
+            state.metric === "units"
+              ? "KENP non ha copie: conta solo nelle misure Royalty e Pagine KENP. "
+              : ""
+          }${pieNote}`}
+          table={{
+            headers: ["Formato", "Royalty", "Copie", "Quota"],
+            rows: formatSlices.map((s) => [
               s.label,
               formatEuro(totals.bySource[s.key as SaleSource].royalty),
               s.key === "kenp"
                 ? `${formatInt(totals.kenp)} pagine`
                 : formatInt(totals.bySource[s.key as SaleSource].units),
+              shareText(s.share, s.negative),
             ]),
           }}
         >
-          <SegmentBar
-            parts={royaltySources.map((s) => ({
-              ...s,
-              value: totals.bySource[s.key as SaleSource].royalty,
-            }))}
-            format={formatEuro}
-            label="Royalty per formato"
-          />
+          {state.metric === "kenp" ? (
+            <p className="py-6 text-center text-sm text-muted-foreground" data-testid="pie-formats">
+              Le pagine KENP vengono da una sola fonte, quindi non c&apos;è nulla da ripartire:{" "}
+              {formatInt(totals.kenp)} pagine nel periodo. Scegli Royalty o Copie per confrontare i
+              formati.
+            </p>
+          ) : (
+            <Donut
+              slices={formatSlices}
+              total={formatShares.total}
+              totalLabel={pieTotalLabel}
+              format={metricFormat}
+              label={`${metricLabel} per formato: ${formatSlices
+                .map((s) => `${s.label} ${shareText(s.share, s.negative)}`)
+                .join(", ")}`}
+              empty={
+                formatSlices.length === 0
+                  ? "Nessun formato selezionato nei filtri per questa misura."
+                  : negative
+                    ? "Nessun reso nel periodo con questi filtri."
+                    : `Nessuna vendita con ${metricLabel.toLowerCase()} positive nel periodo con questi filtri.`
+              }
+              testId="pie-formats"
+            />
+          )}
         </Panel>
       </div>
+
+      {/* One day has nothing to accumulate. */}
+      {!oneDay && (
+        <Panel
+          title="Royalty cumulate"
+          description="Totale progressivo nel periodo"
+          table={{
+            headers: ["Periodo", "Cumulato"],
+            rows: cumulative.map((c) => [c.detail, formatEuro(c.value)]),
+          }}
+        >
+          <AreaLine
+            data={cumulative}
+            format={formatEuro}
+            formatAxis={formatEuroCompact}
+            label="Royalty cumulate"
+          />
+        </Panel>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Panel

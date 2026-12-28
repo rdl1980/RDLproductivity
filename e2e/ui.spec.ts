@@ -49,6 +49,7 @@ test("accessibility: no serious axe violations on the main pages", async ({ page
     "/templates",
     "/stats",
     "/kdp",
+    "/kdp/vendite",
     "/kdp/incassi",
     "/kdp/pen-name",
     "/kdp/estensione",

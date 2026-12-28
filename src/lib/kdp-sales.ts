@@ -602,3 +602,94 @@ export function penNameSeries(
     })),
   };
 }
+
+// --- Shares (pie charts) ------------------------------------------------------------
+
+export type SalesMetric = "royalty" | "units" | "kenp";
+
+/** The value of `sums` in the chosen measure. */
+export function metricOf(sums: Sums, metric: SalesMetric): number {
+  return metric === "royalty" ? sums.royalty : metric === "units" ? sums.units : sums.kenp;
+}
+
+/**
+ * One slice of a pie. `value` is the real (net) amount, possibly negative for
+ * returns; `share` is the fraction of the pie, computed on the positive values
+ * only: a net negative slice is drawn as zero (`share` 0, `negative` true).
+ */
+export type Share = { key: string; value: number; share: number; negative: boolean };
+
+/** Label of the slice that sums the books past the top ones. */
+export const OTHER_BOOKS = "Altri";
+export const OTHER_BOOKS_KEY = "__others__";
+
+function toShares(entries: [string, number][]): { slices: Share[]; total: number } {
+  const total = entries.reduce((sum, [, v]) => sum + Math.max(0, v), 0);
+  return {
+    total,
+    slices: entries.map(([key, value]) => ({
+      key,
+      value,
+      share: total > 0 ? Math.max(0, value) / total : 0,
+      negative: value < 0,
+    })),
+  };
+}
+
+/**
+ * The `limit` best books in the measure, plus "Altri" with the positive
+ * values of the rest (left out when nothing is left). Books with a net value
+ * of zero or below never enter the top: a return does not make a best seller.
+ * `negativeRest` sums the books whose net value is below zero, so the legend
+ * can say what the pie leaves out.
+ */
+export function topBookShares(
+  records: SaleRecord[],
+  sources: ReadonlySet<SaleSource>,
+  metric: SalesMetric,
+  limit = 5,
+): { slices: Share[]; total: number; negativeRest: number } {
+  const values = [...groupSums(records, (r) => r.book, sources)].map(
+    ([key, sums]) => [key, metricOf(sums, metric)] as [string, number],
+  );
+  // Ties keep a stable order by key, so the pie does not shuffle between renders.
+  values.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const top = values.slice(0, limit).filter(([, v]) => v > 0);
+  const rest = values.slice(top.length);
+  const others = rest.reduce((sum, [, v]) => sum + Math.max(0, v), 0);
+  const negativeRest = values.reduce((sum, [, v]) => sum + Math.min(0, v), 0);
+  const entries: [string, number][] = others > 0 ? [...top, [OTHER_BOOKS_KEY, others]] : top;
+  return { ...toShares(entries), negativeRest };
+}
+
+/**
+ * The selected sources that the measure can split: every source for royalty,
+ * the three formats for copies (KENP has no copies), KENP alone for pages.
+ */
+export function metricSources(sources: ReadonlySet<SaleSource>, metric: SalesMetric): SaleSource[] {
+  const allowed: readonly SaleSource[] =
+    metric === "royalty"
+      ? SALE_SOURCES
+      : metric === "units"
+        ? ["ebook", "paperback", "hardcover"]
+        : ["kenp"];
+  return allowed.filter((s) => sources.has(s));
+}
+
+/** Split of `sums` by source in the measure, in the fixed source order. */
+export function sourceShares(
+  sums: Sums,
+  sources: ReadonlySet<SaleSource>,
+  metric: SalesMetric,
+): { slices: Share[]; total: number } {
+  return toShares(
+    metricSources(sources, metric).map((s) => [
+      s,
+      metric === "royalty"
+        ? sums.bySource[s].royalty
+        : metric === "units"
+          ? sums.bySource[s].units
+          : sums.kenp,
+    ]),
+  );
+}

@@ -8,6 +8,8 @@ import {
   NO_PEN_NAME,
   parseTitleKey,
   previousPeriod,
+  sourceShares,
+  sumRecords,
   SALE_SOURCES,
   type SaleBook,
   type SaleRecord,
@@ -251,6 +253,13 @@ export async function getSalesSummary(
     add(perMarket, r.m, { units: 0, royalty: 0 }, r);
   }
   const round = (n: number) => Math.round(n * 100) / 100;
+  const sums = sumRecords(inRange, new Set(SALE_SOURCES));
+  const royaltyShares = new Map(
+    sourceShares(sums, new Set(SALE_SOURCES), "royalty").slices.map((s) => [s.key, s.share]),
+  );
+  const unitShares = new Map(
+    sourceShares(sums, new Set(SALE_SOURCES), "units").slices.map((s) => [s.key, s.share]),
+  );
   return {
     period: { from, to, account: account ? accountLabel(account) : "tutti" },
     currency: "EUR (stime KDP; spesa Ads convertita con i tassi impostati)",
@@ -289,6 +298,22 @@ export async function getSalesSummary(
           }
         : {}),
     },
+    // Shares on the positive values only, as the dashboard pies draw them.
+    byFormat: Object.fromEntries(
+      SALE_SOURCES.map((source) => [
+        source,
+        {
+          royalty: round(sums.bySource[source].royalty),
+          royaltySharePercent: round((royaltyShares.get(source) ?? 0) * 100),
+          ...(source === "kenp"
+            ? { pages: sums.kenp }
+            : {
+                units: sums.bySource[source].units,
+                unitSharePercent: round((unitShares.get(source) ?? 0) * 100),
+              }),
+        },
+      ]),
+    ),
     byMonth: Object.fromEntries(
       [...perMonth].sort().map(([k, v]) => [k, { ...v, royalty: round(v.royalty) }]),
     ),

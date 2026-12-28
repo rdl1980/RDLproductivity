@@ -1,3 +1,4 @@
+import { expectNoSeriousA11yIssues } from "./a11y";
 import { expect, test } from "./fixtures";
 import { addCards, addLists, cardIn, createBoard, expectPersisted, list, settle } from "./helpers";
 import { weekStartOf, todayIn, weekRangeLabel } from "../src/lib/kdp";
@@ -283,4 +284,97 @@ test("KDP sales: Oggi and the returns-only filter", async ({ page }) => {
     "1",
   );
   await expect(page.getByTestId("negative-movements")).toHaveCount(0);
+});
+
+test("KDP sales: top 5 and format pies follow the measure, a book slice filters the page", async ({
+  page,
+}) => {
+  const stamp = Date.now();
+  const first = `Torta Uno ${stamp}`;
+  const second = `Torta Due ${stamp}`;
+  const [e1, p1, e2, p2] = ["P1", "P2", "P3", "P4"].map((prefix) => asin(prefix, stamp));
+  const book = (kdpId: string, title: string, ebook: string, paper: string) => ({
+    kdpId,
+    title,
+    series: null,
+    formats: [
+      { format: "ebook", status: "Online", asin: ebook, price: "€4,99 EUR" },
+      { format: "paperback", status: "Online", asin: paper, price: "€12,99 EUR" },
+    ],
+  });
+  await importBooks(page, "Rosario", [
+    book(`T${stamp}`, first, e1, p1),
+    book(`U${stamp}`, second, e2, p2),
+  ]);
+
+  // A day of its own, years back, so no other test's sales share the period.
+  const day = addDays("2001-01-01", stamp % 4000);
+  // First: 3 eBooks (10 €) and 50 KENP pages (1 €). Second: 1 paperback (4 €).
+  const rows = [
+    [day, "Amazon.it", `DIGITAL=${e1}:PRINT=${p1}::`, 3, 0, 0, 50, 11, 10, 0, 0, 1],
+    [day, "Amazon.it", `DIGITAL=${e2}:PRINT=${p2}::`, 0, 1, 0, 0, 4, 0, 4, 0, 0],
+  ];
+  const fragment = await encodeSalesHash({
+    v: 1,
+    kind: "sales",
+    currency: "EUR",
+    from: day,
+    to: day,
+    rows,
+  });
+  await page.goto(`/kdp/vendite/importa#${fragment}`);
+  await page.getByRole("radio", { name: "Rosario" }).check();
+  await page.getByRole("button", { name: "Importa" }).click();
+  await expect(page).toHaveURL(/\/kdp\/vendite$/);
+
+  await page.goto(`/kdp/vendite?period=custom&from=${day}&to=${day}`);
+  await expect(page.getByTestId("sales-hero")).toHaveText("15,00 €");
+  const top = page.getByTestId("pie-top-books");
+  const formats = page.getByTestId("pie-formats");
+  await expect(top.getByRole("img")).toBeVisible();
+  await expect(formats.getByRole("img")).toBeVisible();
+  // Legends, hints and slices pass axe in the light and dark themes.
+  await expectNoSeriousA11yIssues(page);
+  await page.getByRole("button", { name: "Menu utente" }).click();
+  await page.getByRole("menuitemradio", { name: "Scuro" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expectNoSeriousA11yIssues(page);
+  if (process.env.PIE_SCREENSHOTS) {
+    await top.locator("..").screenshot({ path: `${process.env.PIE_SCREENSHOTS}/dark.png` });
+  }
+  await page.getByRole("button", { name: "Menu utente" }).click();
+  await page.getByRole("menuitemradio", { name: "Chiaro" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  if (process.env.PIE_SCREENSHOTS) {
+    await top.locator("..").screenshot({ path: `${process.env.PIE_SCREENSHOTS}/light.png` });
+  }
+
+  // Royalty: 11 € and 4 € of 15 €; eBook 10, paperback 4, KENP 1.
+  const topItems = top.getByRole("listitem");
+  await expect(topItems).toHaveCount(2);
+  await expect(topItems.nth(0)).toContainText(first);
+  await expect(topItems.nth(0)).toContainText("73,3%");
+  await expect(topItems.nth(1)).toContainText("26,7%");
+  await expect(formats.getByRole("listitem").filter({ hasText: "eBook" })).toContainText("66,7%");
+  await expect(formats.getByRole("listitem").filter({ hasText: "KENP" })).toContainText("6,7%");
+
+  // Copies: 3 and 1; KENP has no copies, so it leaves the format pie.
+  await page.getByRole("radio", { name: "Copie" }).click();
+  await expect(topItems.nth(0)).toContainText("75%");
+  await expect(topItems.nth(1)).toContainText("25%");
+  await expect(formats.getByRole("listitem").filter({ hasText: "KENP" })).toHaveCount(0);
+  await expect(formats.getByRole("listitem").filter({ hasText: "Cartaceo" })).toContainText("25%");
+
+  // KENP pages: one source only, nothing to split.
+  await page.getByRole("radio", { name: "Pagine KENP" }).click();
+  await expect(formats).toContainText("una sola fonte");
+  await expect(topItems).toHaveCount(1);
+  await page.getByRole("radio", { name: "Copie" }).click();
+
+  // The second book's slice filters the whole page on it.
+  await top.locator("path[data-slice]").nth(1).click();
+  await expect(page).toHaveURL(/book=/);
+  await expect(page.getByTestId("sales-hero")).toHaveText("4,00 €");
+  await expect(page.getByText(`Libro: ${second}`)).toBeVisible();
+  await expect(topItems).toHaveCount(1);
 });
