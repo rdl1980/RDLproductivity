@@ -55,10 +55,10 @@ test("a new channel starts empty, asks for rubrics, then works like the others",
   const rubric = `sc-en-${stamp}`;
   const title = `Highlights ${stamp}`;
 
-  // No test adds rubrics to Ufficio Relazioni: it shows the first steps.
-  await page.goto("/social/ufficio-relazioni");
+  // No test adds rubrics to Squadra Corta IT: it shows the first steps.
+  await page.goto("/social/squadra-corta-it");
   await expect(page.getByTestId("no-rubrics")).toContainText(
-    "Ufficio Relazioni non ha ancora rubriche",
+    "Squadra Corta IT non ha ancora rubriche",
   );
   await expect(page.getByRole("button", { name: "Nuova scheda" })).toBeDisabled();
   await page.getByRole("button", { name: "Crea la prima rubrica" }).click();
@@ -99,6 +99,41 @@ test("a new channel starts empty, asks for rubrics, then works like the others",
     await expect(page.getByTestId("content-piece").filter({ hasText: title })).toHaveCount(1);
   });
   await page.goto(`/social/squadra-corta-it?view=settimana&date=${monday}`);
+  await expect(page.getByTestId("content-week")).toBeVisible();
+  await expect(page.getByText(title)).toHaveCount(0);
+});
+
+test("Ufficio Relazioni: own rubrics, 18:00 on weekdays, three platforms", async ({ page }) => {
+  const stamp = Date.now();
+  // Weeks of its own: 2040, away from the other content tests.
+  const monday = new Date(Date.UTC(2040, 0, 2 + 7 * (stamp % 400))).toISOString().slice(0, 10);
+  const title = `Bandierina ${stamp}`;
+
+  await page.goto(`/social/ufficio-relazioni?view=settimana&date=${monday}`);
+  const week = page.getByTestId("content-week");
+  await expect(week.getByRole("rowheader")).toHaveText(["18:00"]);
+  await expect(page.getByTestId("cycle-week")).toHaveCount(0);
+  await expect(week.getByTestId("empty-slot")).toHaveCount(5);
+  await expect(week.getByTestId("empty-slot").first()).toContainText("Riavvolgi");
+
+  // Wednesday's empty slot creates a Bandierina with its three layers.
+  await week.getByTestId("empty-slot").nth(2).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Rubrica")).toHaveValue("ur-bandierina");
+  await expect(dialog.getByLabel("Fascia")).toHaveValue("18:00");
+  await dialog.getByLabel("Codice (es. ep002)").fill(`ur-band${stamp}`);
+  await dialog.getByLabel("Titolo").fill(title);
+  await dialog.getByRole("button", { name: "Crea scheda" }).click();
+  await expect(dialog.getByRole("tab")).toHaveText(["TikTok", "YouTube", "Instagram"]);
+  await page.keyboard.press("Escape");
+
+  await expectPersisted(page, async () => {
+    await expect(page.getByTestId("content-piece").filter({ hasText: title })).toHaveCount(1);
+    await expect(week.getByTestId("empty-slot")).toHaveCount(4);
+  });
+
+  // Other channels do not see it.
+  await page.goto(`/social/scrittore?view=settimana&date=${monday}`);
   await expect(page.getByTestId("content-week")).toBeVisible();
   await expect(page.getByText(title)).toHaveCount(0);
 });

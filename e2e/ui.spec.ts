@@ -61,6 +61,8 @@ test("accessibility: no serious axe violations on the main pages", async ({ page
     "/social/scrittore",
     "/social/scrittore/da-fare",
     "/social/ufficio-relazioni",
+    "/social/ufficio-relazioni/da-fare",
+    "/social/ufficio-relazioni",
     "/social/squadra-corta-it/da-fare",
     "/social/squadra-corta-en?view=mese",
     "/riepilogo",
