@@ -18,6 +18,7 @@ import {
   WRITER_DEFAULT_PLAN,
   emptySlots,
   isoInZone,
+  isWebUrl,
   isoWeekday,
   mondayOf,
   nextCode,
@@ -346,6 +347,16 @@ describe("social channels", () => {
     expect(isContentProject("robotti")).toBe(true);
     expect(isContentProject("altro")).toBe(false);
     expect(isContentProject(undefined)).toBe(false);
+  });
+});
+
+describe("isWebUrl", () => {
+  it("accepts empty and http(s) links only", () => {
+    expect(isWebUrl("")).toBe(true);
+    expect(isWebUrl("https://www.instagram.com/p/abc")).toBe(true);
+    expect(isWebUrl("javascript:alert(1)")).toBe(false);
+    expect(isWebUrl("data:text/html,x")).toBe(false);
+    expect(isWebUrl("www.instagram.com")).toBe(false);
   });
 });
 

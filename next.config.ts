@@ -11,11 +11,25 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        // The OAuth consent page must never be framed (clickjacking).
-        source: "/oauth/:path*",
+        // The app is never embedded in another site (clickjacking: the OAuth
+        // consent page above all), nor are its
+        // URLs, which may carry ids and searches, sent to external links.
+        source: "/:path*",
         headers: [
           { key: "X-Frame-Options", value: "DENY" },
-          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        ],
+      },
+      {
+        // Not on /api/attachments, which sends its own stricter policy.
+        source: "/((?!api/).*)",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+          },
         ],
       },
     ];

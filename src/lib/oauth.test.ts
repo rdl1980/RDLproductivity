@@ -38,6 +38,23 @@ describe("client ID metadata documents", () => {
     expect(isClientMetadataUrl("abc123")).toBe(false);
   });
 
+  it("refuses internal hosts, IP addresses and other ports", () => {
+    for (const url of [
+      "https://localhost/client",
+      "https://app.localhost/client",
+      "https://127.0.0.1/client",
+      "https://0x7f000001/client",
+      "https://169.254.169.254/latest",
+      "https://[::1]/client",
+      "https://db.internal/client",
+      "https://db.internal./client",
+      "https://intranet/client",
+      "https://claude.ai:8443/client",
+    ]) {
+      expect(isClientMetadataUrl(url), url).toBe(false);
+    }
+  });
+
   it("validates the document against its URL", () => {
     const doc = {
       client_id: clientId,

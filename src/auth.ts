@@ -26,6 +26,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (account?.provider === "google" && profile?.email_verified !== true) return false;
       return isEmailAllowed(profile?.email, process.env.ALLOWED_EMAIL);
     },
+    // Checked on every read, not only at login: removing an address from
+    // ALLOWED_EMAIL ends its sessions at once (null drops the cookie).
+    jwt({ token }) {
+      return isEmailAllowed(token.email, process.env.ALLOWED_EMAIL) ? token : null;
+    },
     authorized({ auth: session, request }) {
       const isLoginPage = request.nextUrl.pathname.startsWith("/login");
       if (isLoginPage) {

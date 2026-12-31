@@ -12,6 +12,7 @@
 - Auth.js v5 (`src/auth.ts`) con provider GitHub e Google, attivati solo se le rispettive credenziali sono nel `.env`.
 - Sessione JWT in cookie cifrato, nessun adapter e nessuna tabella utenti: l'app è mono-utente.
 - Il callback `signIn` accetta solo gli indirizzi in `ALLOWED_EMAIL` (uno o più, separati da virgola); per Google l'email deve essere verificata.
+- La sessione è ricontrollata contro `ALLOWED_EMAIL` a ogni lettura (callback `jwt`): togliere un indirizzo chiude subito le sue sessioni.
 - `src/proxy.ts` (il middleware di Next 16) reindirizza a `/login` chi non è autenticato. È un controllo ottimistico: Server Components e Server Actions chiamano comunque `requireSession()` da `src/server/session.ts`.
 
 ## Modello dati (Prisma)
@@ -176,7 +177,8 @@ e2e/                       test Playwright
 
 - Vercel (progetto `rdlproductivity`, regione funzioni `fra1`) collegato al repo.
 - Database Supabase (progetto `RDLproductivity`, `eu-central-1`), con un utente `prisma` dedicato. `DATABASE_URL` punta al transaction pooler (porta 6543) per il runtime serverless; `DATABASE_URL_UNPOOLED` punta al session pooler (porta 5432) per `prisma migrate deploy`, eseguito dal build solo in produzione.
-- Le tabelle non sono esposte dalla Data API di Supabase: nessun permesso per i ruoli `anon` e `authenticated`.
+- Le tabelle non sono esposte dalla Data API di Supabase: nessun permesso per i ruoli `anon` e `authenticated`. In più, RLS attiva su ogni tabella: una tabella nuova va creata con `ENABLE ROW LEVEL SECURITY`.
+- Header di sicurezza per tutte le pagine in `next.config.ts` (niente iframe, `nosniff`, `Referrer-Policy`, `Permissions-Policy`).
 
 ## Ricerca
 
@@ -210,6 +212,7 @@ Claude (claude.ai, app desktop e mobile) si collega come connettore personalizza
   - `/oauth/authorize`: pagina di consenso dietro il login Auth.js (GitHub), quindi solo `ALLOWED_EMAIL`; protetta da framing; la Server Action rivalida tutta la richiesta;
   - `/oauth/token`: `authorization_code` con PKCE S256 obbligatorio, `refresh_token` con rotazione; `/oauth/revoke` (RFC 7009).
 - **Token**: opachi (256 bit), salvati solo come hash SHA-256 (`OAuthCode`, `OAuthToken`, `OAuthClient`, RLS attiva). Access token 1 h, refresh 60 giorni, codici 5 min monouso. Ogni token è legato alla risorsa `/api/mcp` (RFC 8707) e all'email, ricontrollata contro `ALLOWED_EMAIL` a ogni richiesta.
+- **Client per URL**: il documento si scarica solo da host pubblici (niente IP, nomi interni o porte diverse), al massimo 64 KB; `/oauth/token` e `/oauth/revoke`, che sono pubblici, lo scaricano solo per i client già autorizzati (`isClientWithoutGrants`).
 - **Revoca**: pagina `/connections` (menu utente → Integrazioni).
 
 ## Priorità, super board e vista Oggi

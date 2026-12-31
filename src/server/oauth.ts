@@ -42,6 +42,25 @@ export type OAuthClientInfo = ClientMetadata & { id: string; secretHash: string 
 const METADATA_FETCH_TIMEOUT_MS = 5000;
 const METADATA_MAX_BYTES = 64 * 1024;
 
+/** The body as text, or null as soon as it exceeds `maxBytes`. */
+async function readCapped(response: Response, maxBytes: number): Promise<string | null> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** Fetches and validates a client ID metadata document. */
 async function fetchClientMetadata(clientId: string): Promise<ClientMetadata | null> {
   try {
@@ -51,8 +70,8 @@ async function fetchClientMetadata(clientId: string): Promise<ClientMetadata | n
       signal: AbortSignal.timeout(METADATA_FETCH_TIMEOUT_MS),
     });
     if (!response.ok) return null;
-    const text = await response.text();
-    if (text.length > METADATA_MAX_BYTES) return null;
+    const text = await readCapped(response, METADATA_MAX_BYTES);
+    if (text === null) return null;
     return parseClientMetadataDocument(JSON.parse(text), clientId);
   } catch {
     return null;
@@ -67,6 +86,21 @@ export async function findClient(clientId: string): Promise<OAuthClientInfo | nu
   }
   const client = await db.oAuthClient.findUnique({ where: { id: clientId } });
   return client && { ...client };
+}
+
+/**
+ * Whether a metadata-document client has nothing to redeem here. The token
+ * and revocation endpoints are public: they check this before `findClient`,
+ * so an anonymous caller cannot make the server fetch a URL of their choice.
+ * Only the owner's consent creates a code, hence a grant.
+ */
+export async function isClientWithoutGrants(clientId: string): Promise<boolean> {
+  if (!isClientMetadataUrl(clientId)) return false;
+  const [codes, tokens] = await Promise.all([
+    db.oAuthCode.count({ where: { clientId } }),
+    db.oAuthToken.count({ where: { clientId } }),
+  ]);
+  return codes + tokens === 0;
 }
 
 export async function registerClient(metadata: ClientMetadata & { confidential: boolean }) {

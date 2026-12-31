@@ -14,6 +14,7 @@ import {
   daySchema,
   defaultLayers,
   DETAILS_SCHEMAS,
+  isWebUrl,
   LAYER_STATUSES,
   type LayerDetails,
   MANUAL_STATUSES,
@@ -104,7 +105,12 @@ const layerFieldsSchema = z
     }),
     plannedAt: isoDateTime.nullable(),
     publishedAt: isoDateTime.nullable(),
-    url: z.string().trim().max(500).nullable(),
+    url: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(isWebUrl, "Link non valido: deve iniziare con http:// o https://.")
+      .nullable(),
     aiLabel: z.boolean(),
     coverChosen: z.boolean(),
     pinnedComment: optionalText(2000),

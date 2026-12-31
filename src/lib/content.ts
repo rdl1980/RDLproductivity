@@ -706,6 +706,9 @@ export function nextCode(prefix: string, taken: readonly string[]): string {
   return `${prefix}${String(highest + 1).padStart(3, "0")}`;
 }
 
+/** Empty (clears the field) or an http(s) address: links end up in an `href`. */
+export const isWebUrl = (value: string) => !value || /^https?:\/\/\S+$/i.test(value);
+
 export const daySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data non valida (AAAA-MM-GG).");
 export const colorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/, "Colore non valido (#RRGGBB).");
 
