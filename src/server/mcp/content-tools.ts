@@ -423,8 +423,9 @@ export function registerContentTools(define: Define) {
         "calendar (see progetto in rubriche_elenco). Robotti default layers follow the " +
         "rubric and slot (19:00 TikTok+YouTube Short+Instagram Reel, 13:00 TikTok+YouTube " +
         "Short, compilation YouTube long video, carosello Instagram carousel); scrittore pieces " +
-        "get one Instagram layer whose tipo follows the rubric; the other channels get one " +
-        "layer per platform of the channel. `layers` updates or activates " +
+        "get one Instagram layer whose tipo follows the rubric; ufficio-relazioni pieces get " +
+        "TikTok, YouTube Short and Instagram Reel; the other channels get one layer per " +
+        "platform of the channel. `layers` updates or activates " +
         "single platforms. Fields may also be nested in `campi`. Returns the saved piece.",
       inputSchema: z
         .object({

@@ -8,6 +8,7 @@ import {
   effectiveStatus,
   CONTENT_PROJECTS,
   DEFAULT_PLANS,
+  OFFICE_DEFAULT_PLAN,
   DETAILS_SCHEMAS,
   isContentProject,
   PLATFORM_LABELS,
@@ -77,7 +78,7 @@ describe("layers and status", () => {
   });
 
   it("gives the YouTube channels one YouTube layer, format chosen per piece", () => {
-    for (const project of ["ufficio-relazioni", "squadra-corta-it", "squadra-corta-en"] as const) {
+    for (const project of ["squadra-corta-it", "squadra-corta-en"] as const) {
       expect(defaultLayers("qualsiasi", "19:00", project)).toEqual([
         { platform: "youtube", details: {} },
       ]);
@@ -335,7 +336,8 @@ describe("social channels", () => {
   });
 
   it("new channels start with an empty plan", () => {
-    expect(DEFAULT_PLANS["ufficio-relazioni"]).toEqual([]);
+    expect(DEFAULT_PLANS["squadra-corta-it"]).toEqual([]);
+    expect(DEFAULT_PLANS["squadra-corta-en"]).toEqual([]);
     expect(DEFAULT_PLANS.robotti).toBe(DEFAULT_PLAN);
     expect(DEFAULT_PLANS.scrittore).toBe(WRITER_DEFAULT_PLAN);
   });
@@ -355,5 +357,37 @@ describe("isWebUrl", () => {
     expect(isWebUrl("javascript:alert(1)")).toBe(false);
     expect(isWebUrl("data:text/html,x")).toBe(false);
     expect(isWebUrl("www.instagram.com")).toBe(false);
+  });
+});
+
+describe("Ufficio Relazioni", () => {
+  it("gives every piece TikTok, a YouTube Short and an Instagram Reel", () => {
+    expect(defaultLayers("ur-bandierina", "18:00", "ufficio-relazioni")).toEqual([
+      { platform: "tiktok", details: {} },
+      { platform: "youtube", details: { kind: "Short", notForKids: true } },
+      { platform: "instagram", details: { kind: "Reel" } },
+    ]);
+    expect(PROJECTS["ufficio-relazioni"]).toMatchObject({
+      platforms: ["tiktok", "youtube", "instagram"],
+      slots: ["18:00"],
+      cycles: false,
+    });
+  });
+
+  it("plans a rubric a weekday at 18:00 from 11 January 2027", () => {
+    expect(plannedSlots(OFFICE_DEFAULT_PLAN, "2027-01-04", "2027-01-10")).toEqual([]);
+    const week = plannedSlots(OFFICE_DEFAULT_PLAN, "2027-01-11", "2027-01-17");
+    expect(week.map((s) => [s.date, s.slot, s.rubric])).toEqual([
+      ["2027-01-11", "18:00", "ur-riavvolgi"],
+      ["2027-01-12", "18:00", "ur-frase-pronta"],
+      ["2027-01-13", "18:00", "ur-bandierina"],
+      ["2027-01-14", "18:00", "ur-chat"],
+      ["2027-01-15", "18:00", "ur-pausa-caffe"],
+    ]);
+  });
+
+  it("continues the codes already used in the channel", () => {
+    expect(nextCode(codePrefix("ur-riavvolgi"), ["ur-riav001", "ur-riav004"])).toBe("ur-riav005");
+    expect(nextCode(codePrefix("ur-posta"), [])).toBe("ur-posta001");
   });
 });

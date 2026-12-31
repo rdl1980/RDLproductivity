@@ -107,10 +107,11 @@ export const PROJECTS: Record<ContentProject, ContentProjectConfig> = {
   }),
   "ufficio-relazioni": channel("ufficio-relazioni", {
     label: "Ufficio Relazioni",
-    description: YOUTUBE_CHANNEL,
-    platforms: ["youtube"],
-    slots: ["13:00", "19:00"],
-    cycles: true,
+    description:
+      "Calendario del canale di psicologia pop delle relazioni: un video al giorno alle 18:00 su TikTok, YouTube e Instagram. Claude crea e aggiorna le schede via MCP.",
+    platforms: ["tiktok", "youtube", "instagram"],
+    slots: ["18:00"],
+    cycles: false,
   }),
   "squadra-corta-it": channel("squadra-corta-it", {
     label: "Squadra Corta IT",
@@ -329,6 +330,14 @@ export function defaultLayers(
   if (project === "scrittore") {
     return [{ platform: "instagram", details: { kind: WRITER_KINDS[rubric] ?? "Post" } }];
   }
+  if (project === "ufficio-relazioni") {
+    // Every video goes out on all three platforms.
+    return [
+      { platform: "tiktok", details: {} },
+      { platform: "youtube", details: { kind: "Short", notForKids: true } },
+      { platform: "instagram", details: { kind: "Reel" } },
+    ];
+  }
   if (project !== "robotti") {
     // A channel without rules of its own: one layer per platform, format chosen per piece.
     return PROJECTS[project].platforms.map((platform) => ({ platform, details: {} }));
@@ -448,11 +457,20 @@ export const WRITER_DEFAULT_PLAN: PlanRow[] = [
   { weekday: 7, slot: "18:00", rubric: "dietro-le-quinte" },
 ];
 
+/** Ufficio Relazioni: one video a weekday from 11 January 2027 ("ur-posta" goes out when there is mail). */
+export const OFFICE_DEFAULT_PLAN: PlanRow[] = [
+  { weekday: 1, slot: "18:00", rubric: "ur-riavvolgi", activeFrom: "2027-01-11" },
+  { weekday: 2, slot: "18:00", rubric: "ur-frase-pronta", activeFrom: "2027-01-11" },
+  { weekday: 3, slot: "18:00", rubric: "ur-bandierina", activeFrom: "2027-01-11" },
+  { weekday: 4, slot: "18:00", rubric: "ur-chat", activeFrom: "2027-01-11" },
+  { weekday: 5, slot: "18:00", rubric: "ur-pausa-caffe", activeFrom: "2027-01-11" },
+];
+
 /** Plan of each channel until one is saved; new channels start empty. */
 export const DEFAULT_PLANS: Record<ContentProject, PlanRow[]> = {
   robotti: DEFAULT_PLAN,
   scrittore: WRITER_DEFAULT_PLAN,
-  "ufficio-relazioni": [],
+  "ufficio-relazioni": OFFICE_DEFAULT_PLAN,
   "squadra-corta-it": [],
   "squadra-corta-en": [],
 };
@@ -665,6 +683,12 @@ const CODE_PREFIXES: Record<string, string> = {
   "il-libro-dal-passato": "libro",
   "l-immagine-della-settimana": "img",
   "dietro-le-quinte": "dlq",
+  "ur-riavvolgi": "ur-riav",
+  "ur-frase-pronta": "ur-frase",
+  "ur-bandierina": "ur-band",
+  "ur-chat": "ur-chat",
+  "ur-pausa-caffe": "ur-caffe",
+  "ur-posta": "ur-posta",
 };
 
 /** Prefix of the generated codes of a rubric; unknown rubrics use their value without dashes. */
