@@ -2,6 +2,7 @@ import {
   authenticateClient,
   exchangeAuthorizationCode,
   findClient,
+  isClientWithoutGrants,
   refreshAccessToken,
 } from "@/server/oauth";
 import { clientCredentials, corsPreflight, json, oauthError, readForm } from "@/server/oauth-http";
@@ -12,6 +13,9 @@ export async function POST(req: Request) {
   const { clientId, secret } = clientCredentials(req, form);
   if (!clientId) return oauthError("invalid_client", "Missing client_id.", 401);
 
+  if (await isClientWithoutGrants(clientId)) {
+    return oauthError("invalid_grant", "No grant for this client.");
+  }
   const client = await findClient(clientId);
   if (!client || !(await authenticateClient(client, secret))) {
     return oauthError("invalid_client", "Client authentication failed.", 401);

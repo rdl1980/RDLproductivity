@@ -27,9 +27,18 @@ export function isValidRedirectUri(value: string): boolean {
   return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
 }
 
+/** A public DNS name: no IP literals, single labels or names of internal networks. */
+export function isPublicHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  // `URL` already turns every IPv4 spelling (hex, decimal…) into dotted digits.
+  if (host.startsWith("[") || /^[\d.]+$/.test(host) || !host.includes(".")) return false;
+  return !/\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(host);
+}
+
 /**
  * A client ID metadata document URL: https with a path, no fragment, no
- * credentials (draft-ietf-oauth-client-id-metadata-document).
+ * credentials (draft-ietf-oauth-client-id-metadata-document). The server
+ * fetches it, so it must be on the default port of a public host.
  */
 export function isClientMetadataUrl(clientId: string): boolean {
   let url: URL;
@@ -39,7 +48,13 @@ export function isClientMetadataUrl(clientId: string): boolean {
     return false;
   }
   return (
-    url.protocol === "https:" && url.pathname !== "/" && !url.hash && !url.username && !url.password
+    url.protocol === "https:" &&
+    url.pathname !== "/" &&
+    !url.hash &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    isPublicHostname(url.hostname)
   );
 }
 
