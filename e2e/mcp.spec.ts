@@ -400,11 +400,53 @@ test("Claude keeps the Robotti e Robotte calendar through MCP", async ({ page, r
   expect(rubrics.map((r) => r.valore)).toContain("il-trono");
 
   // Every Social channel is a `progetto`; a new one starts without rubrics nor plan.
-  expect(await call("rubriche_elenco", { progetto: "ufficio-relazioni" })).toEqual([]);
-  expect(await call("piano_leggi", { progetto: "ufficio-relazioni" })).toEqual([]);
+  expect(await call("rubriche_elenco", { progetto: "squadra-corta-it" })).toEqual([]);
+  expect(await call("piano_leggi", { progetto: "squadra-corta-it" })).toEqual([]);
   expect(
     await call("calendario_slot_vuoti", { progetto: "squadra-corta-it", dal: monday, al: monday }),
   ).toEqual([]);
+
+  // Ufficio Relazioni: own rubrics and plan, 18:00, three platforms.
+  const officeRubrics = (await call("rubriche_elenco", {
+    progetto: "ufficio-relazioni",
+  })) as unknown as { valore: string }[];
+  expect(officeRubrics.map((r) => r.valore)).toEqual([
+    "ur-riavvolgi",
+    "ur-frase-pronta",
+    "ur-bandierina",
+    "ur-chat",
+    "ur-pausa-caffe",
+    "ur-posta",
+  ]);
+  const officeMonday = new Date(Date.UTC(2042, 0, 6 + 7 * (stamp % 400)))
+    .toISOString()
+    .slice(0, 10);
+  expect(
+    await call("calendario_slot_vuoti", {
+      progetto: "ufficio-relazioni",
+      dal: officeMonday,
+      al: officeMonday,
+    }),
+  ).toEqual([expect.objectContaining({ rubrica: "ur-riavvolgi", fascia: "18:00" })]);
+  const officeCode = `ur-riav${stamp}`;
+  const office = await call("contributo_salva", {
+    codice: officeCode,
+    titolo: "Riavvolgi MCP",
+    rubrica: "ur-riavvolgi",
+    data_uscita: officeMonday,
+    fascia: "18:00",
+  });
+  const officeLayers = office.layers as Record<string, Record<string, unknown>>;
+  expect(Object.keys(officeLayers).sort()).toEqual(["instagram", "tiktok", "youtube"]);
+  expect(officeLayers.instagram.tipo).toBe("Reel");
+  expect(officeLayers.youtube.tipo).toBe("Short");
+  expect(String(officeLayers.tiktok.data_ora_prevista)).toMatch(/T18:00:00\+0[12]:00$/);
+  const wrongSlot = (await mcp(request, accessToken, "tools/call", {
+    name: "contributo_salva",
+    arguments: { codice: officeCode, fascia: "19:00" },
+  })) as { isError?: boolean };
+  expect(wrongSlot.isError).toBe(true);
+  await call("contributo_archivia", { codice: officeCode });
 });
 
 test("Claude reads the sales by pen name through MCP", async ({ page, request }) => {
