@@ -578,3 +578,39 @@ model KdpSeriesBook {
   @@index([cardId])
   @@index([taskId])
 }
+
+/// A book found in the author's work folders (finished, in progress or only an
+/// idea), as listed by the last scan. Whether it is published is not stored: it
+/// is worked out against the Bookshelf (src/lib/kdp-unpublished.ts).
+model KdpFolderBook {
+  id          String   @id @default(cuid())
+  /// Scanned root the book comes from, e.g. "Ricerca": a full scan replaces its source only.
+  source      String
+  /// Stable key within the source: folder path, plus the edition when a folder holds several.
+  key         String
+  title       String
+  /// Folder on the author's computer.
+  path        String
+  /// Marketplace code ("IT", "US", ...).
+  market      String?
+  /// KDP account planned for it. Checked in the database.
+  account     String?
+  penName     String?
+  /// "idea" | "working" | "ready" | "stopped". Checked in the database.
+  stage       String
+  /// Phase as written in the folder, e.g. "13-pubblicazione".
+  phase       String?
+  plannedDate DateTime? @db.Date
+  notes       String?
+  /// ASINs the folder declares, to match a book whose title changed.
+  asins       String[] @default([])
+  /// The folder itself says it is online (the Bookshelf import may be older).
+  online      Boolean  @default(false)
+  /// The user's word, which wins over everything: "published" | "unpublished" | "hidden". Kept across scans.
+  override    String?
+  scannedAt   DateTime
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([source, key])
+}

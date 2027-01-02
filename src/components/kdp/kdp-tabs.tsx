@@ -1,5 +1,6 @@
 import {
   CalendarRangeIcon,
+  FolderClockIcon,
   LibraryIcon,
   PenLineIcon,
   TrendingUpIcon,
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils";
 const TABS = [
   { key: "calendar", href: "/kdp", label: "Calendario", icon: CalendarRangeIcon },
   { key: "books", href: "/kdp/libri", label: "Libri e ASIN", icon: LibraryIcon },
+  { key: "unpublished", href: "/kdp/da-pubblicare", label: "Da pubblicare", icon: FolderClockIcon },
   { key: "sales", href: "/kdp/vendite", label: "Vendite", icon: TrendingUpIcon },
   { key: "pens", href: "/kdp/pen-name", label: "Pen name", icon: PenLineIcon },
   { key: "payouts", href: "/kdp/incassi", label: "Incassi", icon: WalletIcon },

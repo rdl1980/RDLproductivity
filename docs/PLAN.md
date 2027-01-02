@@ -101,6 +101,7 @@ Stato: `[ ]` da fare · `[~]` in corso · `[x]` fatto
 - [x] Social, Ufficio Relazioni completo: TikTok, YouTube Short e Instagram Reel alle 18:00, rubrica «Posta della Macchinetta», piano lun-ven dall'11/01/2027 (contenuti ripresi dalla PR #68)
 - [x] Confronto versioni `/confronta`: due versioni di un documento (.docx, .txt, .md) dal computer o dagli allegati di una card (pulsante "Confronta versioni" con almeno due documenti allegati), vista affiancata o unica con parole tolte e aggiunte evidenziate, solo modifiche, opzioni per ignorare spazi, maiuscole e tipografia, navigazione fra le modifiche; tool MCP `compare_attachments`
 - [x] Vendite KDP: periodo «Oggi» (fuso Europe/Rome, confronto con ieri, avviso sui report in ritardo) e filtro «Solo resi» (`neg=1`) con elenco dei movimenti negativi; `get_kdp_sales` con `negativeOnly`
+- [x] KDP «Da pubblicare» `/kdp/da-pubblicare`: libri trovati nelle cartelle di lavoro (pronti, in lavorazione, idee, fermati) che non risultano online su nessuno dei quattro account; correzioni a mano, 3 tool MCP per la scansione
 
 ## Dopo l'MVP (idee)
 

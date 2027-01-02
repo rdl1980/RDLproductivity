@@ -14,7 +14,8 @@ export type UndoModel =
   | "kdpTask"
   | "kdpBook"
   | "kdpSeries"
-  | "kdpSeriesBook";
+  | "kdpSeriesBook"
+  | "kdpFolderBook";
 
 /** Inverse operations, applied in order to undo an activity. */
 export type UndoOp =

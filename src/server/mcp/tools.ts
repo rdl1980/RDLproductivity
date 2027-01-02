@@ -27,6 +27,8 @@ import {
   saveKdpSeries,
   saveKdpSeriesBook,
 } from "@/server/actions/kdp-series";
+import { importFolderBooks, setFolderBookOverride } from "@/server/actions/kdp-unpublished";
+import { getFolderBooks } from "@/server/queries/kdp-unpublished";
 import { getSeriesCatalog } from "@/server/queries/kdp-series";
 import {
   createChecklist,
@@ -69,6 +71,7 @@ import { registerContentTools } from "@/server/mcp/content-tools";
 import { getSuperBoard } from "@/server/queries/aggregate";
 import { getKdpSlotSettings, getKdpTasks } from "@/server/queries/kdp";
 import { KDP_FORMATS } from "@/lib/kdp-books";
+import { FOLDER_OVERRIDES, folderScanSchema } from "@/lib/kdp-unpublished";
 import { slotUsage } from "@/lib/kdp-slots";
 import { getKdpBooks } from "@/server/queries/kdp-books";
 import { setKdpGoal } from "@/server/actions/kdp-goals";
@@ -1422,6 +1425,73 @@ export function registerTools(server: McpServer) {
       annotations: { ...WRITE, idempotentHint: true },
     },
     (input) => setKdpBookVolume(input),
+  );
+
+  // ---- Da pubblicare (books of the work folders) ----
+  defineTool(
+    server,
+    "list_kdp_unpublished_books",
+    {
+      title: "List books not published yet",
+      description:
+        "Books found in the author's work folders (finished, in progress or only ideas), compared " +
+        "with the Bookshelf of all four KDP accounts. By default only those not published. Each has " +
+        "source, key, title, path, market, planned account, pen name, stage (ready/working/idea/" +
+        "stopped), phase, planned date, and shelf = the matching Bookshelf book, if any (e.g. a draft).",
+      inputSchema: z.object({
+        query: z.string().max(200).optional().describe("Text in title, pen name or path"),
+        state: z.enum(["unpublished", "published", "hidden", "all"]).default("unpublished"),
+      }),
+      annotations: READ,
+    },
+    async ({ query, state }) => {
+      const needle = query?.trim().toLowerCase();
+      return ok(
+        (await getFolderBooks()).filter(
+          (book) =>
+            (state === "all" || book.state === state) &&
+            (!needle ||
+              `${book.title} ${book.penName ?? ""} ${book.path}`.toLowerCase().includes(needle)),
+        ),
+      );
+    },
+  );
+
+  defineTool(
+    server,
+    "import_kdp_folder_books",
+    {
+      title: "Save a scan of the work folders",
+      description:
+        "Saves the books found scanning one work folder (source), to keep the page Da pubblicare up " +
+        "to date. One entry per book and per edition (language or market); key is stable across scans " +
+        "(folder path, plus the edition). Include published books too: the app compares titles and " +
+        "ASINs with the Bookshelf by itself. title = the title on the Amazon listing when there is " +
+        "one. stage: ready = package complete, only the upload is missing; working; idea; stopped = " +
+        "cancelled. online = the folder says it is already on sale. complete=true only when the list " +
+        "covers the whole source: books of the source not in it are removed. Choices made by the user " +
+        "in the app are kept. Reuse the sources and keys returned by list_kdp_unpublished_books.",
+      inputSchema: folderScanSchema,
+      annotations: WRITE,
+    },
+    (input) => importFolderBooks(input),
+  );
+
+  defineTool(
+    server,
+    "set_kdp_folder_book_state",
+    {
+      title: "Correct the state of a scanned book",
+      description:
+        "Overrides the comparison with the Bookshelf for one book of the work folders: published, " +
+        "unpublished or hidden; null goes back to the automatic state.",
+      inputSchema: z.object({
+        id: id("folder book"),
+        override: z.enum(FOLDER_OVERRIDES).nullable(),
+      }),
+      annotations: WRITE,
+    },
+    (input) => setFolderBookOverride(input),
   );
 
   // ---- Collane (book series) ----
