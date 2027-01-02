@@ -1,3 +1,4 @@
+import { expectNoSeriousA11yIssues } from "./a11y";
 import { createHash, randomBytes } from "node:crypto";
 
 import type { APIRequestContext, Page } from "@playwright/test";
@@ -155,8 +156,41 @@ test("an MCP client authorizes via OAuth and edits boards through tools", async 
       "move_card",
       "list_kdp_series",
       "save_kdp_series_book",
+      "list_kdp_unpublished_books",
+      "import_kdp_folder_books",
+      "set_kdp_folder_book_state",
     ]),
   );
+
+  // A scan of the work folders, compared with an empty Bookshelf.
+  const scanned = `Libro in cartella ${Date.now()}`;
+  const scan = (titles: string[]) =>
+    callTool(request, tokens.access_token, "import_kdp_folder_books", {
+      source: "E2E MCP",
+      complete: true,
+      books: titles.map((t) => ({ key: t, title: t, path: `E2E/${t}`, stage: "ready" })),
+    });
+  expect(await scan([scanned, `${scanned} bis`])).toMatchObject({ saved: 2 });
+  expect(await scan([scanned])).toMatchObject({ saved: 1, removed: 1 });
+  const unpublished = await callTool(request, tokens.access_token, "list_kdp_unpublished_books", {
+    query: scanned,
+  });
+  expect(unpublished).toMatchObject([{ title: scanned, state: "unpublished", shelf: null }]);
+  await page.goto("/kdp");
+  await page.getByRole("link", { name: "Da pubblicare" }).click();
+  const row = page.getByTestId("folder-book").filter({ hasText: scanned });
+  await expect(row).toBeVisible();
+  await expectNoSeriousA11yIssues(page);
+  await row.getByRole("button", { name: `Azioni per ${scanned}` }).click();
+  await page.getByRole("menuitem", { name: "Segna come pubblicato" }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: /^Già pubblicati/ }).click();
+  await expect(row).toBeVisible();
+  // The user's choice survives the next scan.
+  await scan([scanned]);
+  await page.reload();
+  await expect(page.getByText("Libri da pubblicare")).toBeVisible();
+  await expect(row).toHaveCount(0);
 
   const title = `MCP ${Date.now()}`;
   const board = await callTool(request, tokens.access_token, "create_board", {
